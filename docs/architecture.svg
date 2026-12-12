@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/>
+    </marker>
+    <marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#15803d"/>
+    </marker>
+    <style>
+      .svc  { fill:#eff6ff; stroke:#2563eb; stroke-width:2; }
+      .db   { fill:#f0fdf4; stroke:#16a34a; stroke-width:2; }
+      .ext  { fill:#f8fafc; stroke:#64748b; stroke-width:2; stroke-dasharray:6 4; }
+      .coord{ fill:#f5f3ff; stroke:#7c3aed; stroke-width:2; }
+      .kafka{ fill:#fff7ed; stroke:#ea580c; stroke-width:2.5; }
+      .pill { fill:#ffedd5; stroke:#fb923c; stroke-width:1.2; }
+      .t  { font-size:17px; font-weight:700; fill:#0f172a; }
+      .s  { font-size:12.5px; fill:#334155; }
+      .xs { font-size:11.5px; fill:#475569; }
+      .lbl{ font-size:12px; fill:#1e293b; font-weight:600; }
+      .lk { font-size:12px; fill:#c2410c; font-weight:600; }
+      .lp { font-size:12px; fill:#6d28d9; font-weight:600; }
+      .lg { font-size:12px; fill:#15803d; font-weight:600; }
+      .h  { font-size:26px; font-weight:800; fill:#0f172a; }
+      .sub{ font-size:14px; fill:#475569; }
+      .ln { stroke:#334155; stroke-width:2; fill:none; marker-end:url(#a); }
+      .lnk{ stroke:#c2410c; stroke-width:2.2; fill:none; marker-end:url(#ak); marker-start:url(#ak); }
+      .lnp{ stroke:#7c3aed; stroke-width:2; fill:none; marker-end:url(#ap); marker-start:url(#ap); }
+      .lng{ stroke:#15803d; stroke-width:2; fill:none; marker-end:url(#ag); }
+      .dash{ stroke-dasharray:7 5; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1060" fill="#ffffff"/>
+  <text x="40" y="44" class="h">OmniStock: omnichannel orders &amp; inventory</text>
+  <text x="40" y="68" class="sub">Go microservices · database per service · event-driven saga over Kafka (protobuf) · sharding · replication · consensus</text>
+
+  <!-- ===================== top row ===================== -->
+  <rect x="40" y="95" width="300" height="105" rx="12" class="ext"/>
+  <text x="56" y="122" class="t">Sales channels</text>
+  <text x="56" y="144" class="s">Web shop · POS till · Kaspi</text>
+  <text x="56" y="163" class="s">REST/JSON + Idempotency-Key</text>
+  <text x="56" y="182" class="xs">k6 load tests (1000 buyers)</text>
+
+  <rect x="380" y="95" width="320" height="105" rx="12" class="coord"/>
+  <text x="396" y="122" class="t">etcd cluster ×3 (Raft)</text>
+  <circle cx="420" cy="160" r="17" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/><text x="420" y="164" text-anchor="middle" class="xs">e1</text>
+  <circle cx="465" cy="160" r="17" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/><text x="465" y="164" text-anchor="middle" class="xs">e2</text>
+  <circle cx="510" cy="160" r="17" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/><text x="510" y="164" text-anchor="middle" class="xs">e3</text>
+  <text x="540" y="150" class="s">leader election (lease)</text>
+  <text x="540" y="168" class="s">fencing token = revision</text>
+  <text x="540" y="186" class="xs">quorum 2 of 3</text>
+
+  <rect x="740" y="95" width="280" height="105" rx="12" class="ext"/>
+  <text x="756" y="122" class="t">Kafka UI :8080</text>
+  <text x="756" y="144" class="s">topics, partitions, ISR,</text>
+  <text x="756" y="163" class="s">consumer groups &amp; lag</text>
+  <text x="756" y="182" class="xs">(reads the Kafka cluster below)</text>
+
+  <rect x="1060" y="95" width="240" height="105" rx="12" class="ext"/>
+  <text x="1076" y="122" class="t">pwsh demo + chaos</text>
+  <text x="1076" y="144" class="s">kill broker / leader /</text>
+  <text x="1076" y="163" class="s">Mongo primary, lag,</text>
+  <text x="1076" y="182" class="xs">sync replication, outages</text>
+
+  <rect x="1340" y="95" width="220" height="105" rx="12" class="ext"/>
+  <text x="1356" y="122" class="t">marketplace-mock</text>
+  <text x="1356" y="144" class="s">Kaspi / site offers API</text>
+  <text x="1356" y="163" class="s">outage switch (503)</text>
+  <text x="1356" y="182" class="xs">duplicate webhooks</text>
+
+  <!-- ===================== services ===================== -->
+  <rect x="40" y="290" width="300" height="130" rx="12" class="svc"/>
+  <text x="56" y="317" class="t">order-service :8081</text>
+  <text x="56" y="339" class="s">saga orchestrator (state machine)</text>
+  <text x="56" y="358" class="s">idempotency keys · outbox · inbox</text>
+  <text x="56" y="377" class="s">reads: replica / read-your-writes</text>
+  <text x="56" y="396" class="xs">keyset pagination · ROLLUP stats</text>
+
+  <rect x="380" y="290" width="320" height="130" rx="12" class="svc"/>
+  <rect x="392" y="300" width="296" height="110" rx="10" fill="none" stroke="#2563eb" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="404" y="324" class="t">inventory-service ×2 :8082/:8083</text>
+  <text x="404" y="346" class="s">atomic conditional UPDATE (no oversell)</text>
+  <text x="404" y="365" class="s">holds with TTL · gRPC :9090</text>
+  <text x="404" y="384" class="s">leader: outbox relays + hold expirer</text>
+  <text x="404" y="402" class="xs">POS demo: naive / atomic / for_update / SSI</text>
+
+  <rect x="740" y="290" width="280" height="130" rx="12" class="svc"/>
+  <text x="756" y="317" class="t">payment-service :8084</text>
+  <text x="756" y="339" class="s">mock provider (fail rate, delay)</text>
+  <text x="756" y="358" class="s">double-entry ledger</text>
+  <text x="756" y="377" class="s">SERIALIZABLE + retry on 40001</text>
+  <text x="756" y="396" class="xs">refunds = compensation</text>
+
+  <rect x="1060" y="290" width="240" height="130" rx="12" class="svc"/>
+  <text x="1076" y="317" class="t">catalog-service :8085</text>
+  <text x="1076" y="339" class="s">CQRS read model</text>
+  <text x="1076" y="358" class="s">text search · facets</text>
+  <text x="1076" y="377" class="s">versioned upserts</text>
+  <text x="1076" y="396" class="xs">(idempotent, order-insensitive)</text>
+
+  <rect x="1340" y="290" width="220" height="130" rx="12" class="svc"/>
+  <text x="1356" y="317" class="t">channel-sync :8086</text>
+  <text x="1356" y="339" class="s">timeout → retry+jitter</text>
+  <text x="1356" y="358" class="s">→ circuit breaker</text>
+  <text x="1356" y="377" class="s">→ dead-letter queue</text>
+  <text x="1356" y="396" class="xs">webhook → POST /orders</text>
+
+  <!-- ===================== databases ===================== -->
+  <rect x="40" y="475" width="140" height="105" rx="12" class="db"/>
+  <text x="54" y="500" class="t">orders</text><text x="54" y="520" class="t">primary</text>
+  <text x="54" y="542" class="xs">PostgreSQL 16</text><text x="54" y="560" class="xs">writes · outbox</text>
+  <rect x="200" y="475" width="140" height="105" rx="12" class="db"/>
+  <text x="214" y="500" class="t">orders</text><text x="214" y="520" class="t">replica</text>
+  <text x="214" y="542" class="xs">hot standby</text><text x="214" y="560" class="xs">reads · stats</text>
+  <path d="M180,527 L198,527" class="lng"/>
+  <text x="44" y="600" class="lg">WAL streaming (async / sync switch)</text>
+
+  <rect x="380" y="475" width="150" height="105" rx="12" class="db"/>
+  <text x="394" y="500" class="t">inventory</text><text x="394" y="520" class="t">shard-0</text>
+  <text x="394" y="542" class="xs">buckets 0-7</text><text x="394" y="560" class="xs">PostgreSQL 16</text>
+  <rect x="550" y="475" width="150" height="105" rx="12" class="db"/>
+  <text x="564" y="500" class="t">inventory</text><text x="564" y="520" class="t">shard-1</text>
+  <text x="564" y="542" class="xs">buckets 8-15</text><text x="564" y="560" class="xs">PostgreSQL 16</text>
+  <text x="384" y="600" class="lg">fnv(sku) % 16 → bucket → shard</text>
+  <text x="384" y="617" class="xs">stock_movements: RANGE partitions / month</text>
+
+  <rect x="740" y="475" width="280" height="105" rx="12" class="db"/>
+  <text x="756" y="500" class="t">payments (PostgreSQL)</text>
+  <text x="756" y="522" class="s">ledger_entries: Σ per tx = 0</text>
+  <text x="756" y="541" class="s">deferred constraint trigger</text>
+  <text x="756" y="560" class="xs">payments PK=order_id (no double charge)</text>
+
+  <rect x="1060" y="475" width="240" height="105" rx="12" class="db"/>
+  <text x="1076" y="500" class="t">MongoDB replica set ×3</text>
+  <circle cx="1098" cy="540" r="20" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/><text x="1098" y="544" text-anchor="middle" class="xs">P</text>
+  <circle cx="1150" cy="540" r="20" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/><text x="1150" y="544" text-anchor="middle" class="xs">S</text>
+  <circle cx="1202" cy="540" r="20" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/><text x="1202" y="544" text-anchor="middle" class="xs">S</text>
+  <text x="1230" y="536" class="xs">w:majority</text><text x="1230" y="552" class="xs">r:secondary</text>
+  <text x="1064" y="600" class="lg">oplog replication · automatic election</text>
+
+  <rect x="1340" y="475" width="220" height="105" rx="12" class="ext"/>
+  <text x="1356" y="500" class="t">stateless</text>
+  <text x="1356" y="522" class="s">state lives in Kafka:</text>
+  <text x="1356" y="541" class="s">offsets + DLQ topic</text>
+  <text x="1356" y="560" class="xs">replay: POST /admin/dlq/replay</text>
+
+  <!-- service -> database -->
+  <path d="M110,420 L110,473" class="lng"/><text x="116" y="452" class="lg">writes</text>
+  <path d="M270,420 L270,473" class="lng"/><text x="276" y="452" class="lg">reads</text>
+  <path d="M455,420 L455,473" class="lng"/>
+  <path d="M625,420 L625,473" class="lng"/><text x="480" y="452" class="lg">1 local tx per shard</text>
+  <path d="M880,420 L880,473" class="lng"/><text x="886" y="452" class="lg">SERIALIZABLE</text>
+  <path d="M1180,420 L1180,473" class="lng"/><text x="1186" y="452" class="lg">upsert if newer version</text>
+
+  <!-- ===================== Kafka band ===================== -->
+  <rect x="40" y="660" width="1520" height="120" rx="14" class="kafka"/>
+  <text x="58" y="688" class="t" fill="#9a3412">Apache Kafka · 3 brokers (KRaft) · RF=3 · min.insync.replicas=2 · acks=all · protobuf payloads</text>
+  <rect x="58"   y="705" width="150" height="56" rx="8" class="pill"/><text x="70"   y="727" class="lbl">order.events</text><text x="70" y="748" class="xs">key=orderId · 6 part.</text>
+  <rect x="220"  y="705" width="170" height="56" rx="8" class="pill"/><text x="232"  y="727" class="lbl">payment.commands</text><text x="232" y="748" class="xs">key=orderId · 6 part.</text>
+  <rect x="402"  y="705" width="160" height="56" rx="8" class="pill"/><text x="414"  y="727" class="lbl">payment.events</text><text x="414" y="748" class="xs">key=orderId · 6 part.</text>
+  <rect x="574"  y="705" width="170" height="56" rx="8" class="pill"/><text x="586"  y="727" class="lbl">inventory.events</text><text x="586" y="748" class="xs">key=orderId · 6 part.</text>
+  <rect x="756"  y="705" width="200" height="56" rx="8" class="pill"/><text x="768"  y="727" class="lbl">stock.changes</text><text x="768" y="748" class="xs">key=sku · log-compacted</text>
+  <rect x="968"  y="705" width="200" height="56" rx="8" class="pill"/><text x="980"  y="727" class="lbl">product.catalog</text><text x="980" y="748" class="xs">key=sku · log-compacted</text>
+  <rect x="1180" y="705" width="170" height="56" rx="8" class="pill"/><text x="1192" y="727" class="lbl">stock.sync.dlq</text><text x="1192" y="748" class="xs">dead letters · 3 part.</text>
+  <rect x="1362" y="705" width="180" height="56" rx="8" fill="#ffffff" stroke="#fb923c"/><text x="1374" y="727" class="lbl">kafka-1 · kafka-2</text><text x="1374" y="748" class="xs">kafka-3 (leaders spread)</text>
+
+  <!-- services <-> kafka, routed through the gaps between columns -->
+  <path d="M330,420 L330,440 L360,440 L360,658" class="lnk"/>
+  <path d="M690,420 L690,440 L720,440 L720,658" class="lnk"/>
+  <path d="M1010,420 L1010,440 L1040,440 L1040,658" class="lnk"/>
+  <path d="M1290,420 L1290,440 L1320,440 L1320,658" class="lnk"/>
+  <path d="M1550,420 L1550,440 L1580,440 L1580,720 L1562,720" class="lnk"/>
+  <text x="355" y="640" class="lk" transform="rotate(-90 355 640)">outbox → / ← consume</text>
+  <text x="715" y="640" class="lk" transform="rotate(-90 715 640)">events</text>
+  <text x="1035" y="640" class="lk" transform="rotate(-90 1035 640)">events</text>
+  <text x="1315" y="640" class="lk" transform="rotate(-90 1315 640)">events</text>
+
+  <!-- ===================== sync calls ===================== -->
+  <path d="M190,200 L190,288" class="ln"/>
+  <text x="198" y="236" class="lbl">REST/JSON</text>
+
+  <path d="M340,345 L378,345" class="ln"/>
+  <text x="343" y="337" class="lbl">gRPC</text>
+
+  <path d="M550,202 L550,288" class="lnp"/>
+  <text x="558" y="236" class="lp">campaign / lease keep-alive</text>
+
+  <path d="M1420,200 L1420,288" class="ln"/>
+  <text x="1352" y="236" class="lbl">webhooks</text>
+  <path d="M1500,288 L1500,202" class="ln"/>
+  <text x="1506" y="222" class="lbl">stock</text>
+  <text x="1506" y="236" class="lbl">push</text>
+
+  <path d="M1380,290 L1380,262 L300,262 L300,288" class="ln dash"/>
+  <text x="640" y="256" class="lbl">channel-sync: Kaspi order → POST /orders (Idempotency-Key = kaspi-&lt;orderCode&gt;)</text>
+
+  <!-- ===================== saga strip ===================== -->
+  <rect x="40" y="820" width="1520" height="215" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="58" y="848" class="t">Order saga (orchestrated by order-service, every step = one local ACID transaction + outbox)</text>
+  <rect x="58"   y="865" width="200" height="44" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="70"   y="892" class="lbl">1. OrderCreated → inventory</text>
+  <rect x="278"  y="865" width="210" height="44" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="290"  y="892" class="lbl">2. StockReserved (hold, TTL)</text>
+  <rect x="508"  y="865" width="220" height="44" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="520"  y="892" class="lbl">3. RequestPayment → payment</text>
+  <rect x="748"  y="865" width="190" height="44" rx="8" fill="#eff6ff" stroke="#2563eb"/><text x="760"  y="892" class="lbl">4. PaymentSucceeded</text>
+  <rect x="958"  y="865" width="240" height="44" rx="8" fill="#dcfce7" stroke="#16a34a"/><text x="970"  y="892" class="lbl">5. CONFIRMED: hold → sold</text>
+  <path d="M258,887 L276,887" class="ln"/><path d="M488,887 L506,887" class="ln"/><path d="M728,887 L746,887" class="ln"/><path d="M938,887 L956,887" class="ln"/>
+  <text x="58" y="940" class="s"><tspan font-weight="700" fill="#b91c1c">Compensation:</tspan> out of stock → CANCELLED · payment failed / hold expired → CANCELLED + release stock · payment after expiry → refund</text>
+  <text x="58" y="964" class="s"><tspan font-weight="700">Delivery:</tspan> at-least-once (outbox relay, offset committed after processing) → idempotent consumers: inbox table, PK(order_id, sku), versions</text>
+  <text x="58" y="988" class="s"><tspan font-weight="700">Ordering:</tspan> key = orderId / sku → one partition → events of one order / one sku are processed in order</text>
+  <text x="58" y="1012" class="s"><tspan font-weight="700">Consistency:</tspan> stock = strong (single row, atomic UPDATE) · catalog, marketplaces, replica reads = eventual · read-your-writes via WAL LSN</text>
+
+  <g transform="translate(1250,858)">
+    <rect x="0" y="0" width="16" height="12" class="svc"/><text x="22" y="11" class="xs">service (Go)</text>
+    <rect x="120" y="0" width="16" height="12" class="db"/><text x="142" y="11" class="xs">database</text>
+    <rect x="0" y="22" width="16" height="12" class="kafka"/><text x="22" y="33" class="xs">message broker</text>
+    <rect x="120" y="22" width="16" height="12" class="coord"/><text x="142" y="33" class="xs">consensus</text>
+    <rect x="0" y="44" width="16" height="12" class="ext"/><text x="22" y="55" class="xs">external / tooling</text>
+    <line x1="120" y1="50" x2="136" y2="50" stroke="#c2410c" stroke-width="2.2"/><text x="142" y="55" class="xs">async events</text>
+  </g>
+</svg>

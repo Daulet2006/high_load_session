@@ -1,0 +1,350 @@
+name: omnistock
+
+# ----------------------------------------------------------------- anchors
+x-pg-health: &pg-health
+  test: ["CMD-SHELL", "pg_isready -U app"]
+  interval: 3s
+  timeout: 3s
+  retries: 30
+
+x-pg-env: &pg-env
+  POSTGRES_USER: app
+  POSTGRES_PASSWORD: app
+
+x-kafka-env: &kafka-env
+  CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  KAFKA_PROCESS_ROLES: broker,controller           # KRaft: no ZooKeeper
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3                # every partition on 3 brokers
+  KAFKA_MIN_INSYNC_REPLICAS: 2                       # acks=all needs 2 of 3 in sync
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"      # never elect an out-of-sync replica (no data loss)
+  KAFKA_NUM_PARTITIONS: 6
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_LOG_CLEANER_BACKOFF_MS: 5000
+  KAFKA_HEAP_OPTS: "-Xmx400m -Xms200m"
+
+x-kafka-health: &kafka-health
+  test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+  interval: 5s
+  timeout: 10s
+  retries: 30
+
+x-service-health: &service-health
+  test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+
+x-kafka-brokers: &kafka-brokers kafka-1:9092,kafka-2:9092,kafka-3:9092
+
+services:
+  # ============================================================ Kafka (3 brokers, KRaft)
+  kafka-1:
+    image: apache/kafka:3.8.0
+    container_name: kafka-1
+    ports: ["29092:29092"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:9092,EXTERNAL://localhost:29092
+    healthcheck: *kafka-health
+
+  kafka-2:
+    image: apache/kafka:3.8.0
+    container_name: kafka-2
+    ports: ["29093:29093"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:29093
+    healthcheck: *kafka-health
+
+  kafka-3:
+    image: apache/kafka:3.8.0
+    container_name: kafka-3
+    ports: ["29094:29094"]
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:29094
+    healthcheck: *kafka-health
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    container_name: kafka-init
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+    volumes:
+      - ./deploy/kafka/create-topics.sh:/create-topics.sh:ro
+    entrypoint: ["/bin/bash", "/create-topics.sh"]
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: kafka-ui
+    ports: ["8080:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: omnistock
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: *kafka-brokers
+      JAVA_OPTS: "-Xmx256m"
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+
+  # ============================================================ etcd (3 nodes, Raft)
+  etcd-1: &etcd
+    image: quay.io/coreos/etcd:v3.5.21
+    container_name: etcd-1
+    ports: ["2379:2379"]
+    command:
+      - etcd
+      - --name=etcd-1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-1:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=omnistock
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  etcd-2:
+    <<: *etcd
+    container_name: etcd-2
+    ports: []
+    command:
+      - etcd
+      - --name=etcd-2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-2:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=omnistock
+
+  etcd-3:
+    <<: *etcd
+    container_name: etcd-3
+    ports: []
+    command:
+      - etcd
+      - --name=etcd-3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd-3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd-3:2380
+      - --initial-cluster=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=omnistock
+
+  # ============================================================ PostgreSQL
+  # order-service: primary + streaming replica
+  order-db-primary:
+    image: postgres:16-alpine
+    container_name: order-db-primary
+    ports: ["5441:5432"]
+    environment: { <<: *pg-env, POSTGRES_DB: orders }
+    command: >
+      postgres -c wal_level=replica -c max_wal_senders=10 -c max_replication_slots=10
+               -c hot_standby=on -c synchronous_commit=on
+    volumes:
+      - ./deploy/postgres/primary-init.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+    healthcheck: *pg-health
+
+  order-db-replica:
+    image: postgres:16-alpine
+    container_name: order-db-replica
+    user: postgres
+    ports: ["5442:5432"]
+    environment: { PRIMARY_HOST: order-db-primary, PGDATA: /var/lib/postgresql/data }
+    entrypoint: ["/bin/sh", "/replica-entrypoint.sh"]
+    volumes:
+      - ./deploy/postgres/replica-entrypoint.sh:/replica-entrypoint.sh:ro
+    depends_on:
+      order-db-primary: { condition: service_healthy }
+    healthcheck: *pg-health
+
+  # inventory-service: 2 shards (hash partitioning by sku)
+  inventory-shard-0:
+    image: postgres:16-alpine
+    container_name: inventory-shard-0
+    ports: ["5443:5432"]
+    environment: { <<: *pg-env, POSTGRES_DB: inventory }
+    healthcheck: *pg-health
+
+  inventory-shard-1:
+    image: postgres:16-alpine
+    container_name: inventory-shard-1
+    ports: ["5444:5432"]
+    environment: { <<: *pg-env, POSTGRES_DB: inventory }
+    healthcheck: *pg-health
+
+  payment-db:
+    image: postgres:16-alpine
+    container_name: payment-db
+    ports: ["5445:5432"]
+    environment: { <<: *pg-env, POSTGRES_DB: payments }
+    command: postgres -c max_connections=200
+    healthcheck: *pg-health
+
+  # ============================================================ MongoDB replica set
+  mongo-1: &mongo
+    image: mongo:7
+    container_name: mongo-1
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+    ports: ["27021:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mongo-2:
+    <<: *mongo
+    container_name: mongo-2
+    ports: ["27022:27017"]
+
+  mongo-3:
+    <<: *mongo
+    container_name: mongo-3
+    ports: ["27023:27017"]
+
+  mongo-init:
+    image: mongo:7
+    container_name: mongo-init
+    depends_on:
+      mongo-1: { condition: service_healthy }
+      mongo-2: { condition: service_healthy }
+      mongo-3: { condition: service_healthy }
+    volumes:
+      - ./deploy/mongo/init-replica.js:/init-replica.js:ro
+    entrypoint: ["mongosh", "--quiet", "--host", "mongo-1", "/init-replica.js"]
+
+  # ============================================================ OmniStock services
+  inventory-1: &inventory
+    build: { context: ., args: { SERVICE: inventory-service } }
+    image: omnistock/inventory-service
+    container_name: inventory-1
+    ports: ["8082:8080", "9191:9090"]
+    restart: on-failure
+    environment:
+      INSTANCE_ID: inventory-1
+      SHARD_URLS: postgres://app:app@inventory-shard-0:5432/inventory,postgres://app:app@inventory-shard-1:5432/inventory
+      KAFKA_BROKERS: *kafka-brokers
+      ETCD_ENDPOINTS: etcd-1:2379,etcd-2:2379,etcd-3:2379
+      HOLD_TTL: 30s
+      LEADER_TTL: "5"
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      inventory-shard-0: { condition: service_healthy }
+      inventory-shard-1: { condition: service_healthy }
+      etcd-1: { condition: service_healthy }
+      etcd-2: { condition: service_healthy }
+      etcd-3: { condition: service_healthy }
+    healthcheck: *service-health
+
+  inventory-2:
+    <<: *inventory
+    container_name: inventory-2
+    ports: ["8083:8080", "9192:9090"]
+    environment:
+      INSTANCE_ID: inventory-2
+      SHARD_URLS: postgres://app:app@inventory-shard-0:5432/inventory,postgres://app:app@inventory-shard-1:5432/inventory
+      KAFKA_BROKERS: *kafka-brokers
+      ETCD_ENDPOINTS: etcd-1:2379,etcd-2:2379,etcd-3:2379
+      HOLD_TTL: 30s
+      LEADER_TTL: "5"
+
+  order-service:
+    build: { context: ., args: { SERVICE: order-service } }
+    image: omnistock/order-service
+    container_name: order-service
+    ports: ["8081:8080"]
+    restart: on-failure
+    environment:
+      PRIMARY_URL: postgres://app:app@order-db-primary:5432/orders
+      REPLICA_URL: postgres://app:app@order-db-replica:5432/orders
+      KAFKA_BROKERS: *kafka-brokers
+      INVENTORY_GRPC: inventory-1:9090,inventory-2:9090
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      order-db-primary: { condition: service_healthy }
+      order-db-replica: { condition: service_healthy }
+      inventory-1: { condition: service_healthy }
+    healthcheck: *service-health
+
+  payment-service:
+    build: { context: ., args: { SERVICE: payment-service } }
+    image: omnistock/payment-service
+    container_name: payment-service
+    ports: ["8084:8080"]
+    restart: on-failure
+    environment:
+      DATABASE_URL: postgres://app:app@payment-db:5432/payments
+      KAFKA_BROKERS: *kafka-brokers
+      INITIAL_BALANCE: "5000000"
+      FAIL_RATE: "0"
+      DELAY_MS: "0"
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      payment-db: { condition: service_healthy }
+    healthcheck: *service-health
+
+  catalog-service:
+    build: { context: ., args: { SERVICE: catalog-service } }
+    image: omnistock/catalog-service
+    container_name: catalog-service
+    ports: ["8085:8080"]
+    restart: on-failure
+    environment:
+      MONGO_URI: mongodb://mongo-1:27017,mongo-2:27017,mongo-3:27017/?replicaSet=rs0
+      MONGO_DB: catalog
+      READ_PREFERENCE: secondaryPreferred
+      KAFKA_BROKERS: *kafka-brokers
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      mongo-init: { condition: service_completed_successfully }
+    healthcheck: *service-health
+
+  channel-sync-service:
+    build: { context: ., args: { SERVICE: channel-sync-service } }
+    image: omnistock/channel-sync-service
+    container_name: channel-sync-service
+    ports: ["8086:8080"]
+    restart: on-failure
+    environment:
+      KAFKA_BROKERS: *kafka-brokers
+      MARKETPLACE_URL: http://marketplace-mock:8080
+      ORDER_SERVICE_URL: http://order-service:8080
+      CHANNELS: kaspi,site
+    depends_on:
+      kafka-init: { condition: service_completed_successfully }
+      marketplace-mock: { condition: service_healthy }
+    healthcheck: *service-health
+
+  marketplace-mock:
+    build: { context: ., args: { SERVICE: marketplace-mock } }
+    image: omnistock/marketplace-mock
+    container_name: marketplace-mock
+    ports: ["8087:8080"]
+    environment:
+      WEBHOOK_URL: http://channel-sync-service:8080/webhooks/kaspi/orders
+    healthcheck: *service-health

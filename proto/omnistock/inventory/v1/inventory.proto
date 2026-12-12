@@ -1,0 +1,28 @@
+// Synchronous API of inventory-service (gRPC over HTTP/2, protobuf encoded).
+// order-service uses it to price an order and to fail fast when stock is
+// obviously missing. The authoritative check is the reservation itself,
+// which happens asynchronously through Kafka.
+syntax = "proto3";
+
+package omnistock.inventory.v1;
+
+service InventoryService {
+  rpc GetProducts(GetProductsRequest) returns (GetProductsResponse);
+}
+
+message GetProductsRequest {
+  repeated string skus = 1;
+}
+
+message GetProductsResponse {
+  repeated ProductAvailability products = 1;
+}
+
+message ProductAvailability {
+  string sku = 1;
+  string name = 2;
+  int64 price_kzt = 3;
+  int32 available = 4;
+  // Which shard served the row (for the demo of partitioning).
+  int32 shard = 5;
+}

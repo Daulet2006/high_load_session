@@ -1,0 +1,10 @@
+# buf v2 workspace. `buf lint` checks style, `buf breaking` blocks incompatible schema changes.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - WIRE_JSON
