@@ -7,7 +7,9 @@ docker compose down -v; docker compose up -d --build   # чистый старт
 docker compose ps                                       # всё healthy
 pwsh ./scripts/seed.ps1
 ```
-Открыть вкладки: Kafka UI http://localhost:8080, `docs/architecture.png`, терминал с `docker compose logs -f order-service inventory-1 inventory-2 payment-service`.
+Открыть вкладки: веб-консоль http://localhost:8090 (главный экран показа), Kafka UI http://localhost:8080, `docs/architecture.png`, терминал с `docker compose logs -f order-service inventory-1 inventory-2 payment-service`.
+
+Все шаги ниже можно показывать и через консоль: вкладка «Поток» (сага, компенсация, дубли Kaspi, распродажа, сбой Kaspi и DLQ), «API» (любой эндпоинт с объяснением и событиями Kafka после запроса), «Кластер» (брокеры, лидер и fencing, реплики, шарды). Скрипты `demo.ps1` и `chaos/*.ps1` остаются запасным вариантом и нужны для отказов, которые делаются через `docker stop`.
 
 ## 1. План показа (~12 минут)
 

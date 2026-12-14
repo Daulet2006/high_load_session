@@ -1,0 +1,2211 @@
+{
+ "openapi": "3.0.3",
+ "info": {
+  "title": "OmniStock API",
+  "version": "1.0.0",
+  "description": "REST API всех сервисов OmniStock. Внешние клиенты говорят JSON по REST, сервисы между собой: gRPC (order -> inventory) и события Protobuf в Kafka. Поле x-flow описывает, что происходит внутри, x-events: какие события Kafka публикуются."
+ },
+ "servers": [
+  {
+   "url": "/",
+   "description": "консоль"
+  }
+ ],
+ "tags": [
+  {
+   "name": "order-service",
+   "description": "Приём заказов из всех каналов, оркестратор саги, идемпотентность, чтение с реплики. PostgreSQL primary + streaming replica."
+  },
+  {
+   "name": "inventory-service",
+   "description": "Товары и остатки, резервирование, POS-продажи, шардирование на 2 PostgreSQL, лидер через etcd. Запущено 2 экземпляра."
+  },
+  {
+   "name": "payment-service",
+   "description": "Mock-провайдер платежей и double-entry ledger в SERIALIZABLE."
+  },
+  {
+   "name": "catalog-service",
+   "description": "CQRS read model в MongoDB replica set: поиск, фильтры, фасеты."
+  },
+  {
+   "name": "channel-sync-service",
+   "description": "Выгрузка остатков в маркетплейсы (retry, circuit breaker, DLQ) и приём вебхуков Kaspi."
+  },
+  {
+   "name": "marketplace-mock",
+   "description": "Эмулятор Kaspi и сайта: офферы, сбой по флагу, дубли вебхуков."
+  },
+  {
+   "name": "console",
+   "description": "Сама консоль: поток событий Kafka, состояние брокеров, health всех сервисов."
+  }
+ ],
+ "paths": {
+  "/orders": {
+   "servers": [
+    {
+     "url": "/svc/order",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8081",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Создать заказ",
+    "description": "Главная точка входа. Заказ сохраняется вместе с событием OrderCreated в одной транзакции (transactional outbox), дальше заказ проходит сагу асинхронно через Kafka. Ответ приходит сразу со статусом PENDING.",
+    "operationId": "order_post_orders",
+    "responses": {
+     "201": {
+      "description": "заказ создан, статус PENDING",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CreatedOrder"
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "повтор с тем же ключом",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Order"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "товара нет в наличии",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "тот же ключ с другим телом",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "inventory недоступен",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "description": "Уникальный ключ запроса. Повтор с тем же ключом не создаст второй заказ.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "demo-1"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "channel": "SITE",
+        "customer": "aidar",
+        "items": [
+         {
+          "sku": "IPHONE-15",
+          "qty": 1
+         }
+        ]
+       },
+       "schema": {
+        "$ref": "#/components/schemas/CreateOrder"
+       }
+      }
+     }
+    },
+    "x-flow": [
+     "Проверка Idempotency-Key: тот же ключ и то же тело возвращают сохранённый заказ (200, Idempotent-Replayed: true), тот же ключ и другое тело дают 422",
+     "gRPC GetProducts в inventory-service: цены и быстрая проверка наличия (409, если заведомо нет)",
+     "Одна транзакция на primary: idempotency_keys + orders + order_items + order_history + outbox(OrderCreated)",
+     "Outbox relay публикует OrderCreated в order.events (key = orderId)",
+     "inventory резервирует товар, публикует StockReserved; order просит оплату; payment отвечает PaymentSucceeded; order публикует OrderConfirmed",
+     "В ответе X-Write-LSN: позиция WAL этой записи, нужна для read-your-writes"
+    ],
+    "x-events": [
+     "order.events: OrderEvent.created"
+    ]
+   },
+   "get": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Список заказов",
+    "description": "Keyset-пагинация по индексу (created_at DESC, id): страница 1000 стоит столько же, сколько первая. Читается с реплики.",
+    "operationId": "order_get_orders",
+    "responses": {
+     "200": {
+      "description": "страница заказов",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OrderPage"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "description": "Фильтр по статусу",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "PENDING",
+        "STOCK_RESERVED",
+        "CONFIRMED",
+        "CANCELLED"
+       ]
+      }
+     },
+     {
+      "name": "customer",
+      "in": "query",
+      "description": "Покупатель",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "channel",
+      "in": "query",
+      "description": "Канал",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "KASPI",
+        "SITE",
+        "POS"
+       ]
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "1..200, по умолчанию 20",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 5
+     },
+     {
+      "name": "cursor",
+      "in": "query",
+      "description": "nextCursor из предыдущего ответа",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/orders/stats": {
+   "servers": [
+    {
+     "url": "/svc/order",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8081",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Статистика по каналам и статусам",
+    "description": "SQL GROUP BY ROLLUP(channel, status) на реплике: подытоги по каждому каналу и общий итог (строки ALL).",
+    "operationId": "order_get_orders_stats",
+    "responses": {
+     "200": {
+      "description": "строки агрегата",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Stats"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/orders/{id}": {
+   "servers": [
+    {
+     "url": "/svc/order",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8081",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Заказ по id с выбором консистентности",
+    "description": "eventual: только реплика (может не видеть свежую запись). ryw (read-your-writes): реплика, если она уже применила WAL до minLsn, иначе primary. strong: всегда primary. Кто ответил, видно в servedBy и заголовке X-Served-By.",
+    "operationId": "order_get_orders_id",
+    "responses": {
+     "200": {
+      "description": "заказ",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OrderRead"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "id заказа",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "00000000-0000-0000-0000-000000000000"
+     },
+     {
+      "name": "consistency",
+      "in": "query",
+      "description": "Уровень консистентности чтения",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "eventual",
+        "ryw",
+        "strong"
+       ]
+      },
+      "example": "ryw"
+     },
+     {
+      "name": "minLsn",
+      "in": "query",
+      "description": "X-Write-LSN из ответа POST /orders",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/orders/{id}/history": {
+   "servers": [
+    {
+     "url": "/svc/order",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8081",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Таймлайн саги заказа",
+    "description": "Каждый переход статуса пишется в order_history той же транзакцией, что и сам переход. Видно, какое событие вызвало переход.",
+    "operationId": "order_get_orders_id_history",
+    "responses": {
+     "200": {
+      "description": "история",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/History"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "id заказа",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/admin/replication": {
+   "servers": [
+    {
+     "url": "/svc/order",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8081",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "order-service"
+    ],
+    "summary": "Состояние репликации PostgreSQL",
+    "description": "pg_stat_replication на primary (lag в байтах и мс, sync_state) и состояние реплики (последний применённый LSN, задержка).",
+    "operationId": "order_get_admin_replication",
+    "responses": {
+     "200": {
+      "description": "состояние primary и реплики"
+     }
+    }
+   }
+  },
+  "/products": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Создать товар",
+    "description": "Товар попадает на шард по fnv32a(sku) % 16, затем бакет переводится в шард. Вместе с ним в outbox пишутся ProductUpserted и StockChanged, по ним catalog-service и маркетплейсы получат новый товар.",
+    "operationId": "inventory_post_products",
+    "responses": {
+     "201": {
+      "description": "создан",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Product"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "уже существует",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "sku": "DEMO-PHONE",
+        "name": "Demo phone 128GB",
+        "category": "phones",
+        "priceKzt": 99000,
+        "attributes": {
+         "brand": "Demo",
+         "color": "black"
+        },
+        "initialStock": 10
+       },
+       "schema": {
+        "$ref": "#/components/schemas/NewProduct"
+       }
+      }
+     }
+    },
+    "x-flow": [
+     "Роутер выбирает шард по хэшу sku",
+     "Транзакция на шарде: products + stock + stock_movements + outbox",
+     "Relay публикует ProductUpserted (product.catalog) и StockChanged (stock.changes)",
+     "catalog-service делает upsert в MongoDB, channel-sync выгружает остаток в Kaspi"
+    ],
+    "x-events": [
+     "product.catalog: ProductUpserted",
+     "stock.changes: StockChanged"
+    ]
+   },
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Поиск по категории и атрибутам (scatter/gather)",
+    "description": "Запрос не по ключу шардирования, поэтому уходит на все шарды параллельно, а результаты сливаются. Фильтр по атрибутам: JSONB @> с GIN-индексом.",
+    "operationId": "inventory_get_products",
+    "responses": {
+     "200": {
+      "description": "товары со всех шардов, у каждого указан shard"
+     }
+    },
+    "parameters": [
+     {
+      "name": "category",
+      "in": "query",
+      "description": "Категория",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "phones"
+     },
+     {
+      "name": "attr",
+      "in": "query",
+      "description": "Атрибуты k:v через запятую",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "brand:Apple"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "По умолчанию 50",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ]
+   }
+  },
+  "/products/{sku}": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Товар и остаток",
+    "description": "Чтение с одного шарда, который владеет sku. available: можно продать, reserved: в брони у неоплаченных заказов, sold: продано, version растёт при каждом изменении.",
+    "operationId": "inventory_get_products_sku",
+    "responses": {
+     "200": {
+      "description": "товар",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Product"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ]
+   }
+  },
+  "/products/{sku}/restock": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Пополнить склад",
+    "description": "Атомарный UPDATE остатка, запись в stock_movements и StockChanged в outbox. Каталог и маркетплейсы обновятся через Kafka.",
+    "operationId": "inventory_post_products_sku_restock",
+    "responses": {
+     "200": {
+      "description": "новый остаток"
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "qty": 10
+       }
+      }
+     }
+    },
+    "x-events": [
+     "stock.changes: StockChanged"
+    ]
+   }
+  },
+  "/products/{sku}/movements": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Журнал движений товара",
+    "description": "stock_movements партиционирована по месяцам (PARTITION BY RANGE created_at). В ответе видно имя партиции каждой строки.",
+    "operationId": "inventory_get_products_sku_movements",
+    "responses": {
+     "200": {
+      "description": "движения: дельты available / reserved / sold, причина, партиция"
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "По умолчанию 50",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 10
+     }
+    ]
+   }
+  },
+  "/pos/sales": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Продажа с кассы (демо уровней изоляции)",
+    "description": "naive: SELECT, проверка в Go, UPDATE прочитанного значения (lost update, перепродажа под нагрузкой). atomic: UPDATE ... WHERE available >= qty. for_update: SELECT ... FOR UPDATE. serializable: SSI с повтором на 40001.",
+    "operationId": "inventory_post_pos_sales",
+    "responses": {
+     "200": {
+      "description": "продано"
+     },
+     "409": {
+      "description": "нет в наличии",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "sku": "IPHONE-15",
+        "qty": 1,
+        "mode": "atomic"
+       },
+       "schema": {
+        "$ref": "#/components/schemas/PosSale"
+       }
+      }
+     }
+    },
+    "x-events": [
+     "stock.changes: StockChanged"
+    ]
+   }
+  },
+  "/pos/audit/{sku}": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Проверка инвариантов остатка",
+    "description": "Сверяет счётчики со строками продаж: oversold > 0 значит перепродажа, lostUpdates > 0 значит потерянные обновления. invariantsOk = true, если всё сходится.",
+    "operationId": "inventory_get_pos_audit_sku",
+    "responses": {
+     "200": {
+      "description": "результат аудита"
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ]
+   }
+  },
+  "/admin/shards": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Карта шардов",
+    "description": "16 виртуальных бакетов, карта бакет -> шард, количество товаров и броней на каждом шарде. С параметром sku показывает, куда попадает конкретный товар.",
+    "operationId": "inventory_get_admin_shards",
+    "responses": {
+     "200": {
+      "description": "карта шардов"
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "query",
+      "description": "SKU",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ]
+   }
+  },
+  "/admin/leader": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Выбор лидера (etcd) и fencing token",
+    "description": "Кто сейчас лидер среди экземпляров inventory, его fencing token (ревизия в etcd) и токены, записанные в таблицу leader_fence каждого шарда. Лидер запускает outbox relay и снятие просроченных броней.",
+    "operationId": "inventory_get_admin_leader",
+    "responses": {
+     "200": {
+      "description": "статус выборов"
+     }
+    }
+   }
+  },
+  "/admin/expirer/stall": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "Симуляция «замёрзшего» лидера",
+    "description": "Если этот экземпляр лидер, он перестаёт продлевать lease в etcd и засыпает. etcd выбирает нового лидера. Проснувшись, старый пытается записать и получает отказ базы по fencing token (лог [FENCED]).",
+    "operationId": "inventory_post_admin_expirer_stall",
+    "responses": {
+     "202": {
+      "description": "пауза запланирована"
+     }
+    },
+    "parameters": [
+     {
+      "name": "seconds",
+      "in": "query",
+      "description": "Длительность паузы",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 12
+     }
+    ]
+   }
+  },
+  "/admin/explain/{name}": {
+   "servers": [
+    {
+     "url": "/svc/inventory-1",
+     "description": "inventory-1 через консоль"
+    },
+    {
+     "url": "/svc/inventory-2",
+     "description": "inventory-2 через консоль"
+    },
+    {
+     "url": "http://localhost:8082",
+     "description": "inventory-1 напрямую"
+    },
+    {
+     "url": "http://localhost:8083",
+     "description": "inventory-2 напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "inventory-service"
+    ],
+    "summary": "EXPLAIN ANALYZE ключевых запросов",
+    "description": "Показывает план запроса и использование индексов. noseqscan=1 запрещает seq scan, чтобы на маленьких таблицах увидеть, какой индекс выбрал бы планировщик.",
+    "operationId": "inventory_get_admin_explain_name",
+    "responses": {
+     "200": {
+      "description": "план выполнения"
+     }
+    },
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "description": "Запрос",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "expiry",
+        "attributes",
+        "category",
+        "movements",
+        "by-sku"
+       ]
+      },
+      "example": "attributes"
+     },
+     {
+      "name": "noseqscan",
+      "in": "query",
+      "description": "1 = enable_seqscan off",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "1"
+     },
+     {
+      "name": "shard",
+      "in": "query",
+      "description": "Номер шарда",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 0
+     }
+    ]
+   }
+  },
+  "/payments/{orderId}": {
+   "servers": [
+    {
+     "url": "/svc/payment",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8084",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Платёж по заказу",
+    "description": "payments имеет PK по order_id: один заказ не может быть оплачен дважды, даже если команда RequestPayment пришла повторно.",
+    "operationId": "payment_get_payments_orderId",
+    "responses": {
+     "200": {
+      "description": "платёж"
+     },
+     "404": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "orderId",
+      "in": "path",
+      "description": "id заказа",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ]
+   }
+  },
+  "/accounts/{id}": {
+   "servers": [
+    {
+     "url": "/svc/payment",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8084",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Баланс и проводки счёта",
+    "description": "Баланс не хранится полем, а считается как сумма проводок ledger_entries. Счёт покупателя называется его именем, счёт магазина: merchant.",
+    "operationId": "payment_get_accounts_id",
+    "responses": {
+     "200": {
+      "description": "баланс и последние 20 проводок"
+     }
+    },
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "customer или merchant",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "merchant"
+     }
+    ]
+   }
+  },
+  "/ledger/audit": {
+   "servers": [
+    {
+     "url": "/svc/payment",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8084",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Аудит ledger",
+    "description": "Сумма всех проводок должна быть 0, каждая транзакция сбалансирована (это проверяет deferred constraint trigger), нет отрицательных балансов.",
+    "operationId": "payment_get_ledger_audit",
+    "responses": {
+     "200": {
+      "description": "инварианты ledger"
+     }
+    }
+   }
+  },
+  "/admin/chaos": {
+   "servers": [
+    {
+     "url": "/svc/payment",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8084",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Текущие настройки сбоев",
+    "description": "Вероятность отказа карты и задержка провайдера.",
+    "operationId": "payment_get_admin_chaos",
+    "responses": {
+     "200": {
+      "description": "настройки",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Chaos"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Включить сбои платежей",
+    "description": "failRate = 1 заставляет все платежи падать: так видна компенсация в саге (заказ CANCELLED, бронь снята). Не забудьте вернуть failRate = 0.",
+    "operationId": "payment_post_admin_chaos",
+    "responses": {
+     "200": {
+      "description": "новые настройки",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Chaos"
+        }
+       }
+      }
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "failRate": 0,
+        "delayMs": 0
+       },
+       "schema": {
+        "$ref": "#/components/schemas/Chaos"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/write-skew-demo": {
+   "servers": [
+    {
+     "url": "/svc/payment",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8084",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "payment-service"
+    ],
+    "summary": "Демо write skew",
+    "description": "N параллельных списаний с одного кошелька. read_committed: транзакции видят старый баланс, баланс уходит в минус. serializable: PostgreSQL SSI откатывает конфликтующие транзакции (40001), сервис их повторяет, баланс не уходит ниже 0.",
+    "operationId": "payment_post_admin_write_skew_demo",
+    "responses": {
+     "200": {
+      "description": "итог: сколько списаний прошло, финальный баланс, повторы"
+     }
+    },
+    "parameters": [
+     {
+      "name": "isolation",
+      "in": "query",
+      "description": "Уровень изоляции",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "read_committed",
+        "serializable"
+       ]
+      },
+      "example": "serializable"
+     },
+     {
+      "name": "parallel",
+      "in": "query",
+      "description": "Параллельных списаний",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 20
+     },
+     {
+      "name": "balance",
+      "in": "query",
+      "description": "Начальный баланс",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 1000
+     },
+     {
+      "name": "amount",
+      "in": "query",
+      "description": "Сумма одного списания",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      },
+      "example": 100
+     }
+    ]
+   }
+  },
+  "/catalog/products": {
+   "servers": [
+    {
+     "url": "/svc/catalog",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8085",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "catalog-service"
+    ],
+    "summary": "Поиск по каталогу",
+    "description": "Read model в MongoDB, собранная из событий ProductUpserted и StockChanged. Текстовый индекс, wildcard-индекс по атрибутам, чтение с secondary (eventual consistency).",
+    "operationId": "catalog_get_catalog_products",
+    "responses": {
+     "200": {
+      "description": "найденные товары"
+     }
+    },
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "description": "Полнотекстовый поиск",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "iphone"
+     },
+     {
+      "name": "category",
+      "in": "query",
+      "description": "Категория",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "minPrice",
+      "in": "query",
+      "description": "Цена от",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "name": "maxPrice",
+      "in": "query",
+      "description": "Цена до",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     },
+     {
+      "name": "inStock",
+      "in": "query",
+      "description": "Только в наличии",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "true",
+        "false"
+       ]
+      }
+     },
+     {
+      "name": "attr.color",
+      "in": "query",
+      "description": "Любой атрибут: attr.<имя>",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "description": "Сортировка",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "price",
+        "-price"
+       ]
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "По умолчанию 50",
+      "required": false,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ]
+   }
+  },
+  "/catalog/products/{sku}": {
+   "servers": [
+    {
+     "url": "/svc/catalog",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8085",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "catalog-service"
+    ],
+    "summary": "Документ товара в MongoDB",
+    "description": "version в документе совпадает с версией остатка: upsert применяется только если событие новее, поэтому дубли и события не по порядку не портят данные.",
+    "operationId": "catalog_get_catalog_products_sku",
+    "responses": {
+     "200": {
+      "description": "документ"
+     },
+     "404": {
+      "description": "ошибка",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ]
+   }
+  },
+  "/catalog/facets": {
+   "servers": [
+    {
+     "url": "/svc/catalog",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8085",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "catalog-service"
+    ],
+    "summary": "Фасеты для фильтров",
+    "description": "Aggregation pipeline с $facet: в одном запросе количество по брендам, цветам, ценовым диапазонам и наличию.",
+    "operationId": "catalog_get_catalog_facets",
+    "responses": {
+     "200": {
+      "description": "фасеты"
+     }
+    },
+    "parameters": [
+     {
+      "name": "category",
+      "in": "query",
+      "description": "Категория",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "example": "phones"
+     }
+    ]
+   }
+  },
+  "/admin/replicaset": {
+   "servers": [
+    {
+     "url": "/svc/catalog",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8085",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "catalog-service"
+    ],
+    "summary": "Состояние MongoDB replica set",
+    "description": "Кто PRIMARY, кто SECONDARY, отставание secondary, номер терма выборов. После docker kill primary здесь виден новый primary и выросший term.",
+    "operationId": "catalog_get_admin_replicaset",
+    "responses": {
+     "200": {
+      "description": "replica set"
+     }
+    }
+   }
+  },
+  "/webhooks/kaspi/orders": {
+   "servers": [
+    {
+     "url": "/svc/channel-sync",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8086",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "channel-sync-service"
+    ],
+    "summary": "Вебхук заказа из Kaspi",
+    "description": "Kaspi может прислать один и тот же заказ несколько раз. Вебхук превращается в POST /orders с Idempotency-Key = kaspi-<orderCode>, поэтому дубли не создают новых заказов.",
+    "operationId": "channel_post_webhooks_kaspi_orders",
+    "responses": {
+     "201": {
+      "description": "заказ создан"
+     },
+     "200": {
+      "description": "повтор, тот же заказ"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "orderCode": "K-1001",
+        "customer": "kaspi-buyer",
+        "items": [
+         {
+          "sku": "AIRPODS-PRO",
+          "qty": 1
+         }
+        ]
+       }
+      }
+     }
+    },
+    "x-events": [
+     "order.events: OrderEvent.created"
+    ]
+   }
+  },
+  "/admin/breakers": {
+   "servers": [
+    {
+     "url": "/svc/channel-sync",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8086",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "channel-sync-service"
+    ],
+    "summary": "Circuit breakers по каналам",
+    "description": "CLOSED: запросы идут. OPEN: после 5 ошибок подряд запросы к каналу сразу отклоняются и уходят в DLQ. HALF_OPEN: через 10 с пробуем один запрос.",
+    "operationId": "channel_get_admin_breakers",
+    "responses": {
+     "200": {
+      "description": "состояние по каналам"
+     }
+    }
+   }
+  },
+  "/admin/dlq/replay": {
+   "servers": [
+    {
+     "url": "/svc/channel-sync",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8086",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "channel-sync-service"
+    ],
+    "summary": "Переотправить DLQ",
+    "description": "Читает stock.sync.dlq отдельной consumer group и отправляет сообщения ещё раз. Старые версии маркетплейс игнорирует.",
+    "operationId": "channel_post_admin_dlq_replay",
+    "responses": {
+     "200": {
+      "description": "сколько прочитано, доставлено, снова в DLQ"
+     }
+    }
+   }
+  },
+  "/channels/{ch}/offers/{sku}": {
+   "servers": [
+    {
+     "url": "/svc/marketplace",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8087",
+     "description": "напрямую"
+    }
+   ],
+   "put": {
+    "tags": [
+     "marketplace-mock"
+    ],
+    "summary": "Обновить оффер (так пишет channel-sync)",
+    "description": "Маркетплейс хранит максимальную версию и игнорирует более старые обновления: идемпотентность на стороне получателя.",
+    "operationId": "marketplace_put_channels_ch_offers_sku",
+    "responses": {
+     "200": {
+      "description": "updated или ignored-stale"
+     },
+     "503": {
+      "description": "канал недоступен"
+     }
+    },
+    "parameters": [
+     {
+      "name": "ch",
+      "in": "path",
+      "description": "Канал",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "kaspi",
+        "site"
+       ]
+      },
+      "example": "kaspi"
+     },
+     {
+      "name": "sku",
+      "in": "path",
+      "description": "SKU",
+      "required": true,
+      "schema": {
+       "type": "string"
+      },
+      "example": "IPHONE-15"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "available": 5,
+        "version": 1
+       }
+      }
+     }
+    }
+   }
+  },
+  "/channels/{ch}/offers": {
+   "servers": [
+    {
+     "url": "/svc/marketplace",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8087",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "marketplace-mock"
+    ],
+    "summary": "Офферы канала",
+    "description": "Что сейчас видит покупатель в Kaspi или на сайте. Сравните с остатком в inventory: это eventual consistency.",
+    "operationId": "marketplace_get_channels_ch_offers",
+    "responses": {
+     "200": {
+      "description": "офферы"
+     }
+    },
+    "parameters": [
+     {
+      "name": "ch",
+      "in": "path",
+      "description": "Канал",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "kaspi",
+        "site"
+       ]
+      },
+      "example": "kaspi"
+     }
+    ]
+   }
+  },
+  "/admin/outage": {
+   "servers": [
+    {
+     "url": "/svc/marketplace",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8087",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "marketplace-mock"
+    ],
+    "summary": "Включить или выключить сбой канала",
+    "description": "down = true: канал отвечает 503. channel-sync повторяет с backoff, затем открывает circuit breaker и пишет в DLQ.",
+    "operationId": "marketplace_post_admin_outage",
+    "responses": {
+     "200": {
+      "description": "OK"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "channel": "kaspi",
+        "down": true
+       }
+      }
+     }
+    }
+   }
+  },
+  "/simulate/kaspi-order": {
+   "servers": [
+    {
+     "url": "/svc/marketplace",
+     "description": "через консоль"
+    },
+    {
+     "url": "http://localhost:8087",
+     "description": "напрямую"
+    }
+   ],
+   "post": {
+    "tags": [
+     "marketplace-mock"
+    ],
+    "summary": "Прислать заказ из Kaspi (с дублями)",
+    "description": "Отправляет один и тот же вебхук duplicates раз параллельно. В ответе видно, что заказ создан один, остальные ответы помечены replayed.",
+    "operationId": "marketplace_post_simulate_kaspi_order",
+    "responses": {
+     "200": {
+      "description": "ответы на каждый дубль"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "example": {
+        "customer": "kaspi-buyer",
+        "items": [
+         {
+          "sku": "AIRPODS-PRO",
+          "qty": 1
+         }
+        ],
+        "duplicates": 5
+       }
+      }
+     }
+    },
+    "x-events": [
+     "order.events: OrderEvent.created"
+    ]
+   }
+  },
+  "/api/health": {
+   "servers": [
+    {
+     "url": "",
+     "description": "консоль"
+    },
+    {
+     "url": "http://localhost:8090",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "console"
+    ],
+    "summary": "Health всех сервисов",
+    "description": "Параллельный опрос /healthz каждого сервиса.",
+    "operationId": "console_get_api_health",
+    "responses": {
+     "200": {
+      "description": "up и время ответа по сервисам"
+     }
+    }
+   }
+  },
+  "/api/kafka": {
+   "servers": [
+    {
+     "url": "",
+     "description": "консоль"
+    },
+    {
+     "url": "http://localhost:8090",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "console"
+    ],
+    "summary": "Состояние Kafka",
+    "description": "Какие брокеры живы, лидер и ISR каждой партиции. Если остановить брокер, лидеры его партиций переедут, а ISR сократится до 2.",
+    "operationId": "console_get_api_kafka",
+    "responses": {
+     "200": {
+      "description": "брокеры и партиции"
+     }
+    }
+   }
+  },
+  "/api/events": {
+   "servers": [
+    {
+     "url": "",
+     "description": "консоль"
+    },
+    {
+     "url": "http://localhost:8090",
+     "description": "напрямую"
+    }
+   ],
+   "get": {
+    "tags": [
+     "console"
+    ],
+    "summary": "Поток событий Kafka (SSE)",
+    "description": "Server-Sent Events: сначала последние события, затем новые в реальном времени. Консоль читает все партиции всех топиков без consumer group, поэтому не мешает настоящим потребителям.",
+    "operationId": "console_get_api_events",
+    "responses": {
+     "200": {
+      "description": "text/event-stream"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "string"
+     }
+    }
+   },
+   "Item": {
+    "type": "object",
+    "required": [
+     "sku",
+     "qty"
+    ],
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "qty": {
+      "type": "integer",
+      "minimum": 1
+     }
+    }
+   },
+   "CreateOrder": {
+    "type": "object",
+    "required": [
+     "channel",
+     "customer",
+     "items"
+    ],
+    "properties": {
+     "channel": {
+      "type": "string",
+      "enum": [
+       "KASPI",
+       "SITE",
+       "POS"
+      ]
+     },
+     "customer": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Item"
+      }
+     }
+    }
+   },
+   "Order": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "channel": {
+      "type": "string"
+     },
+     "customer": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "PENDING",
+       "STOCK_RESERVED",
+       "CONFIRMED",
+       "CANCELLED"
+      ]
+     },
+     "totalKzt": {
+      "type": "integer"
+     },
+     "cancelReason": {
+      "type": "string"
+     },
+     "refundStatus": {
+      "type": "string"
+     },
+     "paymentId": {
+      "type": "string"
+     },
+     "version": {
+      "type": "integer"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "sku": {
+         "type": "string"
+        },
+        "qty": {
+         "type": "integer"
+        },
+        "priceKzt": {
+         "type": "integer"
+        }
+       }
+      }
+     }
+    }
+   },
+   "CreatedOrder": {
+    "type": "object",
+    "properties": {
+     "order": {
+      "$ref": "#/components/schemas/Order"
+     },
+     "writeLsn": {
+      "type": "string"
+     }
+    }
+   },
+   "OrderRead": {
+    "type": "object",
+    "properties": {
+     "servedBy": {
+      "type": "string",
+      "enum": [
+       "primary",
+       "replica"
+      ]
+     },
+     "consistency": {
+      "type": "string"
+     },
+     "order": {
+      "$ref": "#/components/schemas/Order"
+     }
+    }
+   },
+   "OrderPage": {
+    "type": "object",
+    "properties": {
+     "servedBy": {
+      "type": "string"
+     },
+     "items": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Order"
+      }
+     },
+     "nextCursor": {
+      "type": "string"
+     }
+    }
+   },
+   "History": {
+    "type": "object",
+    "properties": {
+     "orderId": {
+      "type": "string"
+     },
+     "history": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "from": {
+         "type": "string"
+        },
+        "to": {
+         "type": "string"
+        },
+        "cause": {
+         "type": "string"
+        },
+        "at": {
+         "type": "string",
+         "format": "date-time"
+        }
+       }
+      }
+     }
+    }
+   },
+   "Stats": {
+    "type": "object",
+    "properties": {
+     "servedBy": {
+      "type": "string"
+     },
+     "rows": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "channel": {
+         "type": "string"
+        },
+        "status": {
+         "type": "string"
+        },
+        "orders": {
+         "type": "integer"
+        },
+        "revenueKzt": {
+         "type": "integer"
+        }
+       }
+      }
+     }
+    }
+   },
+   "NewProduct": {
+    "type": "object",
+    "required": [
+     "sku",
+     "name",
+     "category",
+     "priceKzt"
+    ],
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "priceKzt": {
+      "type": "integer"
+     },
+     "attributes": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "initialStock": {
+      "type": "integer"
+     }
+    }
+   },
+   "Stock": {
+    "type": "object",
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "warehouse": {
+      "type": "string"
+     },
+     "received": {
+      "type": "integer"
+     },
+     "available": {
+      "type": "integer"
+     },
+     "reserved": {
+      "type": "integer"
+     },
+     "sold": {
+      "type": "integer"
+     },
+     "version": {
+      "type": "integer"
+     }
+    }
+   },
+   "Product": {
+    "type": "object",
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "category": {
+      "type": "string"
+     },
+     "priceKzt": {
+      "type": "integer"
+     },
+     "attributes": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "version": {
+      "type": "integer"
+     },
+     "stock": {
+      "$ref": "#/components/schemas/Stock"
+     },
+     "shard": {
+      "type": "integer"
+     }
+    }
+   },
+   "PosSale": {
+    "type": "object",
+    "required": [
+     "sku",
+     "qty",
+     "mode"
+    ],
+    "properties": {
+     "sku": {
+      "type": "string"
+     },
+     "qty": {
+      "type": "integer"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "naive",
+       "atomic",
+       "for_update",
+       "serializable"
+      ]
+     }
+    }
+   },
+   "Chaos": {
+    "type": "object",
+    "properties": {
+     "failRate": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+     },
+     "delayMs": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}

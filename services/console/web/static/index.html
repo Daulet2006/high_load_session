@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniStock Console</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">OmniStock <span>console</span></div>
+  <nav>
+    <button data-tab="flow" class="active">Поток</button>
+    <button data-tab="api">API</button>
+    <button data-tab="cluster">Кластер</button>
+  </nav>
+  <div class="health" id="health"></div>
+</header>
+
+<main>
+  <!-- ============================== FLOW ============================== -->
+  <section class="tab active" id="tab-flow">
+    <div class="flow-grid">
+      <div class="flow-left">
+        <div class="card">
+          <h2>Как движутся данные <span class="right hint">точки: события Kafka и HTTP-вызовы в реальном времени</span></h2>
+          <svg id="topology" viewBox="0 0 1000 420"></svg>
+        </div>
+
+        <div class="card scenarios">
+          <h2>Сценарии</h2>
+          <div class="row">
+            <label class="field">Товар <select id="sc-sku"></select></label>
+            <label class="field">Кол-во <input id="sc-qty" type="number" min="1" value="1" style="width:70px"></label>
+            <label class="field">Канал
+              <select id="sc-channel"><option>SITE</option><option>KASPI</option><option>POS</option></select>
+            </label>
+            <label class="field">Покупатель <input id="sc-customer" type="text" value="aidar" style="width:110px"></label>
+          </div>
+          <div class="btn-group">
+            <button class="btn primary" id="sc-order">Оформить заказ</button>
+            <button class="btn" id="sc-payfail">Заказ с отказом оплаты</button>
+            <button class="btn" id="sc-kaspi">Kaspi: заказ + 5 дублей вебхука</button>
+            <button class="btn" id="sc-flash">Распродажа: 30 заказов разом</button>
+            <button class="btn" id="sc-restock">Пополнить склад +10</button>
+            <button class="btn warn" id="sc-outage">Kaspi: включить сбой</button>
+            <button class="btn" id="sc-dlq">Переотправить DLQ</button>
+          </div>
+          <div class="hint" id="sc-note">Нажмите «Оформить заказ» и следите за схемой и журналом событий справа.</div>
+        </div>
+
+        <div class="card" id="tracker">
+          <h2>Сага заказа <span class="right hint" id="tr-id"></span></h2>
+          <div class="hint">Здесь появится последний созданный заказ: шаги саги, переходы статусов и остаток товара до и после.</div>
+        </div>
+      </div>
+
+      <div class="card log-card">
+        <h2>События <span class="right hint" id="log-count"></span></h2>
+        <div class="log-tools">
+          <select id="log-filter"><option value="">все топики и HTTP</option></select>
+          <button class="btn" id="log-pause">Пауза</button>
+          <button class="btn" id="log-clear">Очистить</button>
+        </div>
+        <div id="log"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== API ============================== -->
+  <section class="tab" id="tab-api">
+    <div class="api-grid">
+      <div class="card api-side">
+        <input type="text" id="api-filter" placeholder="поиск: /orders, leader, kafka">
+        <div id="api-list"></div>
+      </div>
+      <div class="card" id="api-op">
+        <div class="hint">Выберите эндпоинт слева.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== CLUSTER ============================== -->
+  <section class="tab" id="tab-cluster">
+    <div class="cluster-grid">
+      <div class="card" id="cl-kafka"><h2>Kafka</h2></div>
+      <div class="card" id="cl-leader"><h2>Лидер inventory (etcd)</h2></div>
+      <div class="card" id="cl-pg"><h2>PostgreSQL репликация</h2></div>
+      <div class="card" id="cl-mongo"><h2>MongoDB replica set</h2></div>
+      <div class="card" id="cl-sync"><h2>Каналы продаж</h2></div>
+      <div class="card" id="cl-pay"><h2>Платежи</h2></div>
+      <div class="card wide" id="cl-stock"><h2>Остатки: источник правды и его копии</h2></div>
+      <div class="card" id="cl-shards"><h2>Шарды inventory</h2></div>
+      <div class="card" id="cl-stats"><h2>Заказы: GROUP BY ROLLUP</h2></div>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

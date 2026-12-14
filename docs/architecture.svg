@@ -63,10 +63,10 @@
   <text x="756" y="182" class="xs">(reads the Kafka cluster below)</text>
 
   <rect x="1060" y="95" width="240" height="105" rx="12" class="ext"/>
-  <text x="1076" y="122" class="t">pwsh demo + chaos</text>
-  <text x="1076" y="144" class="s">kill broker / leader /</text>
-  <text x="1076" y="163" class="s">Mongo primary, lag,</text>
-  <text x="1076" y="182" class="xs">sync replication, outages</text>
+  <text x="1076" y="122" class="t">console :8090</text>
+  <text x="1076" y="144" class="s">live Kafka flow (SSE)</text>
+  <text x="1076" y="163" class="s">OpenAPI, cluster state</text>
+  <text x="1076" y="182" class="xs">+ pwsh demo and chaos scripts</text>
 
   <rect x="1340" y="95" width="220" height="105" rx="12" class="ext"/>
   <text x="1356" y="122" class="t">marketplace-mock</text>

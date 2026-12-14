@@ -14,12 +14,20 @@
 Нужно: Docker Desktop (≥ 6 GB RAM для Docker), PowerShell 7 (`pwsh`). Go 1.27 нужен только для `encbench` и тестов.
 
 ```powershell
-docker compose up -d --build        # 24 контейнера, первый билд ~3-5 мин
+docker compose up -d --build        # 25 контейнеров, первый билд ~3-5 мин
 docker compose ps                   # все healthy, kafka-init и mongo-init Exited (0)
 pwsh ./scripts/seed.ps1             # каталог из 14 товаров на 2 шардах
 pwsh ./scripts/demo.ps1             # пошаговое демо (Enter между шагами), -NoPause, -From 5
 docker compose down -v              # остановить и удалить данные
 ```
+
+**Веб-консоль: http://localhost:8090** (сервис `console`, без внешних зависимостей, работает офлайн):
+
+- **Поток**: схема сервисов и топиков Kafka, по которой в реальном времени бегут события (консоль читает все партиции и декодирует Protobuf в JSON). Кнопки сценариев: заказ, отказ оплаты с компенсацией, 5 дублей вебхука Kaspi, распродажа 30 заказов разом, пополнение склада, сбой Kaspi с DLQ. Для последнего заказа видны шаги саги, `order_history` и остаток в inventory, MongoDB и Kaspi.
+- **API**: интерактивная документация по OpenAPI 3 ([`services/console/web/static/openapi.json`](services/console/web/static/openapi.json)), 37 эндпоинтов всех сервисов. Для каждого: что происходит внутри, какие события публикуются, форма запроса, ответ с заголовками, события Kafka после запроса и готовый `curl`.
+- **Кластер**: брокеры Kafka с лидерами и ISR партиций, лидер inventory и fencing token (кнопка «заморозить лидера»), репликация PostgreSQL, MongoDB replica set, circuit breakers, настройки сбоев платежей, остатки и их копии, карта шардов, статистика ROLLUP.
+
+Вкладку можно открыть по ссылке: `http://localhost:8090/#api`, `#cluster`.
 
 Сценарии отказов (каждый самодостаточный, ~1 мин):
 
@@ -54,6 +62,7 @@ make flash                # 1000 покупателей, 50 единиц тов�
 | **marketplace-mock** | эмулятор Kaspi/сайта: offers API, сбои, дубли вебхуков | in-memory | 8087 |
 | Kafka ×3 (KRaft) | шина событий | log | 29092-29094 |
 | etcd ×3 | консенсус: выбор лидера, fencing | Raft log | 2379 |
+| **console** | веб-консоль: живой поток Kafka (SSE), OpenAPI, состояние кластера, прокси `/svc/{service}/...` | нет | 8090 |
 | Kafka UI | топики, партиции, consumer lag | нет | 8080 |
 
 Все сервисы написаны на **Go** (один модуль `omnistock`, общая библиотека в `pkg/`), чтобы весь код читался одинаково и его было легко менять на защите.
@@ -97,6 +106,7 @@ services/
   catalog-service/           cmd/ + internal/catalog
   channel-sync-service/      cmd/ + internal/sync
   marketplace-mock/          cmd/
+  console/                   cmd/ + internal/live (Kafka tail, SSE) + web/static (HTML, JS, openapi.json)
 deploy/                      postgres (репликация), mongo (rs.initiate), kafka (топики)
 loadtest/                    k6: pos-race.js, flash-sale.js
 scripts/                     demo.ps1, seed.ps1, chaos/*.ps1
