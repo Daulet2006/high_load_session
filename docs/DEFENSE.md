@@ -25,7 +25,7 @@ Open:
 | Tab | Address |
 |---|---|
 | Web console (main screen) | http://localhost:8090 |
-| Kafka UI (consumer groups, lag) | http://localhost:8080 |
+| Kafka UI, optional (consumer groups, lag) | `docker compose --profile tools up -d kafka-ui`, then http://localhost:8080 |
 | Diagram | `docs/architecture.png` |
 | Logs | `docker compose logs -f order-service inventory-1 inventory-2 payment-service` |
 
@@ -36,7 +36,7 @@ The project is solo, so you answer for all of the code. Walk through every step 
 | # | What to show | Where |
 |---|---|---|
 | 1 | Business problem, diagram: database per service, sync vs async | `docs/architecture.png`, console Live flow |
-| 2 | Saga happy path: 7 events move across the diagram, steps with timing | Live flow, **Place order** |
+| 2 | Saga happy path: 7 events move across the diagram; the step by step view shows the customer waits only for the first answer | Live flow, **Place order** |
 | 3 | Idempotency: Kaspi sends one webhook 5 times, 1 order is created | Live flow, **Kaspi order sent 5 times** |
 | 4 | Compensation: card declined, hold released | Live flow, **Order with a declined card** |
 | 5 | No overselling: 30 buyers, confirmed never exceeds stock | Live flow, **Flash sale** |
@@ -56,6 +56,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Question | Answer | Code |
 |---|---|---|
 | Why so many services? | Split by business capability and load profile. Orders: many writes, history, idempotency. Stock: hot rows, so sharding. Payments: money, strict isolation. Catalog: reads and search. Integrations: unreliable outside APIs. Each has its own database, so each deploys, scales and fails alone. | `docker-compose.yml` |
+| Does the customer wait for the whole saga? | No. The customer waits only for `201 PENDING` (tens of ms). Holding stock and payment run afterwards through Kafka; the page asks `GET /orders/{id}` again and shows CONFIRMED or CANCELLED. The customer is needed only to start the order. | Live flow, Step by step |
 | When sync, when async? | Sync only for what the user waits for: REST from the client, gRPC `GetProducts` for prices. Everything that can wait and must survive a crash goes async: hold, payment, projections. With payment-service down, orders are still accepted. | `chaos/late-payment.ps1` |
 | Reliability, scalability, maintainability? | Reliability: outbox, at-least-once with idempotency, retries, breaker, dead letters, replication, CHECK constraints, `audit` endpoints. Scalability: inventory shards, 6 partitions per topic, read replica, CQRS. Maintainability: one language, layers `api/service/store/messaging`, saga as a pure function with tests, contracts in `.proto`. | |
 
@@ -97,7 +98,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Your 3 correct modes? | `atomic`: condition inside UPDATE, fastest. `for_update`: pessimistic lock, others wait. `serializable`: SSI aborts one transaction with `40001`, we retry. | `service/pos.go`, `pgxx.Serializable` |
 | Write skew, why not FOR UPDATE? | Balance is `SUM(amount)` over many rows; there is no single row to lock. Two transactions read 1000, each inserts -800 into a new row, both commit: -600. Only SERIALIZABLE catches it. | `POST /admin/write-skew-demo` |
 | Double-entry ledger? | Money is never a mutable field. Each operation is entries that sum to 0. A deferred constraint trigger checks it at COMMIT. | `GET /ledger/audit` |
-| Why a transactional outbox? | "Write to DB, then send to Kafka" is not atomic: a crash in between splits the services forever. The event goes into `outbox` in the same transaction; the relay reads with `FOR UPDATE SKIP LOCKED` and publishes. Kafka down means events wait. | `pkg/outbox` |
+| Why a transactional outbox? | "Write to DB, then send to Kafka" is not atomic: a crash in between splits the services forever. The event goes into `outbox` in the same transaction; the relay reads with `FOR UPDATE SKIP LOCKED` and publishes. It wakes on `pg_notify`, which PostgreSQL delivers only at COMMIT, and polls once a second as a fallback. Kafka down means events wait. | `pkg/outbox` |
 | Why a saga and not 2PC? | 2PC holds locks until the coordinator decides; a dead coordinator blocks everyone. A saga runs local transactions and compensates on failure. Price: intermediate states are visible; holds with TTL act as a semantic lock. | `saga.go` |
 | Consistency per data? | Stock: strong (one row, atomic UPDATE). Order status: strong on the primary, eventual on the replica with read-your-writes on demand. Catalog and marketplaces: eventual, ordered by `stock.version`. | Cluster, stock table |
 | Duplicates or wrong order? | Duplicates: inbox, primary keys, allowed status changes. Order inside one order is kept by the partition key; across topics `saga.Decide` ignores impossible transitions and projections apply only newer versions. | `saga.Decide` |
@@ -129,7 +130,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Commands vs events? | `payment.commands` are commands ("charge this"), one receiver. `*.events` are facts ("payment went through"), any number of subscribers. | |
 | Exactly-once? | Exactly-once delivery does not exist across systems. At-least-once plus idempotent processing gives effectively-once. Kafka transactions would need a client like franz-go, and side effects in an outside DB still need idempotency. | |
 | Log compaction? | `stock.changes` and `product.catalog` keep at least the last record per key. A new service can read the topic from the start and rebuild the state of every product. | |
-| Scaling consumers? | 6 partitions mean up to 6 active consumers per group. Inventory runs 2 instances. Visible in Kafka UI, Consumers. | |
+| Scaling consumers? | 6 partitions mean up to 6 active consumers per group. Inventory runs 2 instances. Visible in Kafka UI (optional, `--profile tools`), Consumers. | |
 
 ## 4. Changing code live
 

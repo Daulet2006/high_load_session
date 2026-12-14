@@ -157,7 +157,7 @@ func tailPartition(ctx context.Context, brokers []string, topic string, partitio
 		Partition:      partition,
 		MinBytes:       1,
 		MaxBytes:       5e6,
-		MaxWait:        200 * time.Millisecond,
+		MaxWait:        2 * time.Second, // an event ends the wait at once
 		ReadBackoffMin: 50 * time.Millisecond,
 		ReadBackoffMax: time.Second,
 	})

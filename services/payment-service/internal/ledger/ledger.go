@@ -4,8 +4,8 @@ package ledger
 
 import (
 	"context"
-	"encoding/json"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -264,7 +264,7 @@ func (l *Ledger) Audit(ctx context.Context) (map[string]any, error) {
 	return map[string]any{
 		"sumOfAllEntries": total, "entries": entries, "unbalancedTransactions": unbalanced,
 		"customersWithNegativeBalance": negative, "payments": json.RawMessage(byStatus),
-		"note": "demo-* wallets of the write-skew demo are excluded",
+		"note":                 "demo-* wallets of the write-skew demo are excluded",
 		"serializationRetries": l.SerializationRetries(),
 		"invariantsOk":         total == 0 && unbalanced == 0 && negative == 0,
 	}, nil
@@ -338,7 +338,7 @@ func (l *Ledger) WriteSkewDemo(ctx context.Context, isolation string, parallel i
 		"isolation": isolation, "account": account, "startBalance": balanceKZT, "withdrawal": amount,
 		"parallel": parallel, "succeeded": ok.Load(), "rejected": rejected.Load(),
 		"serializationRetries": retries.Load(), "maxPossible": expected, "finalBalance": final,
-		"anomaly": final < 0,
+		"anomaly":     final < 0,
 		"explanation": fmt.Sprintf("at most %d withdrawals can succeed; finalBalance < 0 means write skew", expected),
 	}, nil
 }

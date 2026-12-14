@@ -82,16 +82,18 @@ const NODES = {
 
 // Kafka topics: who writes and who reads.
 const TOPICS = [
-  { name: 'order.events',     color: '#2f6fdb', from: 'order',        to: ['inventory'] },
-  { name: 'inventory.events', color: '#1f8a4c', from: 'inventory',    to: ['order'] },
-  { name: 'payment.commands', color: '#7a4cd9', from: 'order',        to: ['payment'] },
-  { name: 'payment.events',   color: '#c23c8a', from: 'payment',      to: ['order'] },
-  { name: 'stock.changes',    color: '#0f8c9c', from: 'inventory',    to: ['catalog', 'channel-sync'] },
-  { name: 'product.catalog',  color: '#b07a00', from: 'inventory',    to: ['catalog'] },
-  { name: 'stock.sync.dlq',   color: '#c2352e', from: 'channel-sync', to: [] },
+  { name: 'order.events',     color: 'var(--t-order)', from: 'order',        to: ['inventory'] },
+  { name: 'inventory.events', color: 'var(--t-inventory)', from: 'inventory',    to: ['order'] },
+  { name: 'payment.commands', color: 'var(--t-paycmd)', from: 'order',        to: ['payment'] },
+  { name: 'payment.events',   color: 'var(--t-payevt)', from: 'payment',      to: ['order'] },
+  { name: 'stock.changes',    color: 'var(--t-stock)', from: 'inventory',    to: ['catalog', 'channel-sync'] },
+  { name: 'product.catalog',  color: 'var(--t-product)', from: 'inventory',    to: ['catalog'] },
+  { name: 'stock.sync.dlq',   color: 'var(--t-dlq)', from: 'channel-sync', to: [] },
 ];
 const TOPIC = Object.fromEntries(TOPICS.map((x, i) => [x.name, Object.assign(x, { i, x: 22 + i * 138 + 64, count: 0, last: '' })]));
 const BIN_Y = 258, BIN_H = 86;
+const API_TAG = { order: 'order-service', inventory: 'inventory-service', payment: 'payment-service', catalog: 'catalog-service',
+  'channel-sync': 'channel-sync-service', marketplace: 'marketplace-mock' };
 
 // event-type header ("Envelope.field") -> protobuf message name
 const EVENT_NAMES = {
@@ -129,9 +131,9 @@ function drawDiagram() {
   wire([[195, 148], [260, 148]], true, 'gRPC', 227, 141, 'middle');
 
   for (const tp of TOPICS) {
-    wires.append(svg('path', { d: pathD(route(bottom(NODES[tp.from], off(tp)), [tp.x, BIN_Y])), stroke: tp.color, 'stroke-opacity': .3, 'stroke-width': 1.4, fill: 'none' }));
+    wires.append(svg('path', { d: pathD(route(bottom(NODES[tp.from], off(tp)), [tp.x, BIN_Y])), style: `stroke:${tp.color};stroke-opacity:.35;stroke-width:1.4;fill:none` }));
     for (const c of tp.to) {
-      wires.append(svg('path', { d: pathD(route(bottom(NODES[c], off(tp)), [tp.x, BIN_Y])), stroke: tp.color, 'stroke-opacity': .3, 'stroke-width': 1.4, fill: 'none', 'stroke-dasharray': '3 4' }));
+      wires.append(svg('path', { d: pathD(route(bottom(NODES[c], off(tp)), [tp.x, BIN_Y])), style: `stroke:${tp.color};stroke-opacity:.35;stroke-width:1.4;fill:none;stroke-dasharray:3 4` }));
     }
   }
   diagram.append(wires);
@@ -145,7 +147,7 @@ function drawDiagram() {
   for (const tp of TOPICS) {
     const g = svg('g', { class: 'bin' });
     g.append(svg('rect', { x: tp.x - 62, y: BIN_Y, width: 124, height: BIN_H, rx: 3, class: 'bin-box' }));
-    g.append(svg('rect', { x: tp.x - 62, y: BIN_Y, width: 124, height: 5, fill: tp.color }));
+    g.append(svg('rect', { x: tp.x - 62, y: BIN_Y, width: 124, height: 5, style: `fill:${tp.color}` }));
     g.append(svg('text', { x: tp.x, y: BIN_Y + 24, 'text-anchor': 'middle', class: 'bin-name', text: tp.name }));
     const cnt = svg('text', { x: tp.x, y: BIN_Y + 55, 'text-anchor': 'middle', class: 'bin-count', text: fmtNum(tp.count) });
     const last = svg('text', { x: tp.x, y: BIN_Y + 75, 'text-anchor': 'middle', class: 'bin-last', text: tp.last });
@@ -170,6 +172,12 @@ function drawDiagram() {
 
   for (const [id, n] of Object.entries(NODES)) {
     const g = svg('g', { class: 'n' + (n.ext ? ' n-ext' : '') });
+    if (API_TAG[id]) {
+      g.setAttribute('role', 'link');
+      g.setAttribute('tabindex', '0');
+      g.addEventListener('click', () => openApiFor(API_TAG[id]));
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter') openApiFor(API_TAG[id]); });
+    }
     g.append(svg('rect', { x: n.x - n.w / 2, y: n.y, width: n.w, height: n.h, rx: 4, class: 'n-box' }));
     const ty = n.h > 60 ? n.y + 28 : n.y + 21;
     g.append(svg('text', { x: n.x, y: ty, 'text-anchor': 'middle', class: 'n-title', text: t(n.title) }));
@@ -181,6 +189,7 @@ function drawDiagram() {
   }
   parcelLayer = svg('g');
   diagram.append(parcelLayer);
+  if (clientState.last) clientState(...clientState.last);
   paintHealth();
   paintBrokers();
   paintLeader();
@@ -191,7 +200,7 @@ function move(points, color, dur = 650) {
   if (document.hidden || liveParcels > 80 || matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
   liveParcels++;
   return new Promise((resolve) => {
-    const box = svg('rect', { width: 12, height: 12, rx: 2, fill: color, class: 'parcel' });
+    const box = svg('rect', { width: 12, height: 12, rx: 2, class: 'parcel', style: `fill:${color}` });
     parcelLayer.append(box);
     const seg = [];
     let total = 0;
@@ -233,7 +242,7 @@ async function animateEvent(e) {
     await move(route(bottom(NODES[c], off(tp)), [tp.x, BIN_Y]).reverse(), tp.color);
     hit(nodeEls[c].g);
     if (c === 'channel-sync' && tp.name === 'stock.changes') {
-      await move([[880, 112], [880, 64]], '#1b2430', 350);
+      await move([[880, 112], [880, 64]], 'var(--ink)', 350);
       hit(nodeEls.marketplace.g);
     }
   }));
@@ -245,8 +254,20 @@ const HTTP_PATHS = {
   webhook: [[920, 64], [920, 112]],
   syncToOrder: [[840, 184], [840, 204], [170, 204], [170, 184]],
 };
+// clientState shows on the Customers box what the customer is doing right now.
+let clientTimer;
+function clientState(key, vars, busy) {
+  const n = nodeEls.clients;
+  if (!n) return;
+  n.g.classList.toggle('busy', !!busy);
+  n.sub.textContent = key ? t(key, vars) : t('d.clientsSub');
+  clientState.last = key ? [key, vars, busy] : null;
+  clearTimeout(clientTimer);
+  if (key && !busy) clientTimer = setTimeout(() => clientState(null), 12000);
+}
+
 async function animateHttp(kind) {
-  const ink = '#1b2430';
+  const ink = 'var(--ink)';
   if (kind === 'order') {
     await move(HTTP_PATHS.rest, ink, 380);
     hit(nodeEls.order.g);
@@ -303,7 +324,7 @@ function renderEntry(x, fresh) {
       el('div', { class: 'ev-sub' }, el('span', { class: cls }, x.status || 'ERR'), `  ${x.svc}, ${x.ms} ms`),
       el('pre', { class: 'json', html: jsonHTML(x.data) }));
   } else {
-    const tp = TOPIC[x.topic] || { color: '#5b6875' };
+    const tp = TOPIC[x.topic] || { color: 'var(--steel)' };
     const sum = summarize(x);
     row = el('div', { class: 'ev' + (fresh ? ' fresh' : ''), style: `border-left-color:${tp.color}` },
       el('div', { class: 'ev-top' },
@@ -533,6 +554,91 @@ function stockTable(sku, before, after) {
   ];
 }
 
+/* Sequence diagram of one order. Lanes are the participants; rows are what
+   happened, in time order, with real times measured from the first request.
+   It answers "does the customer wait for all of this?": no, only for row 3. */
+const LANES = [
+  { id: 'client', x: 90 }, { id: 'order', x: 300, name: 'order', sub: 'q.orderSub' },
+  { id: 'kafka', x: 520, name: 'Kafka', sub: 'q.kafkaSub' },
+  { id: 'inventory', x: 730, name: 'inventory', sub: 'q.inventorySub' }, { id: 'payment', x: 910, name: 'payment', sub: 'q.paymentSub' },
+];
+const LANE = Object.fromEntries(LANES.map((l) => [l.id, l]));
+const ROW = 34;
+
+function seqArrow(g, x1, x2, y, color, dash) {
+  g.append(svg('line', { x1, y1: y, x2, y2: y, class: 'msg' + (dash ? ' dash' : ''), style: `stroke:${color}` }));
+  const d = x2 > x1 ? -8 : 8;
+  g.append(svg('path', { d: `M${x2},${y} l${d},-4.5 l0,9 z`, style: `fill:${color}` }));
+}
+
+function drawSequence(J) {
+  const kaspi = J.client === 'kaspi';
+  const rows = [];
+  const ms = (at) => Math.max(0, Math.round(at - J.t0));
+  rows.push({ kind: 'http', from: 'client', to: 'order', label: t(kaspi ? 'q.webhook' : 'q.post'), at: 0, color: 'var(--ink)' });
+  rows.push({ kind: 'http', from: 'order', to: 'inventory', label: t('q.grpc'), color: 'var(--steel)', dash: true });
+  if (J.replyMs !== undefined) rows.push({ kind: 'http', from: 'order', to: 'client', label: t(kaspi ? 'q.replyKaspi' : 'q.reply'), at: J.replyMs, color: 'var(--green)', reply: true });
+  const evs = J.related.slice().sort((a, b) => new Date(a.time) - new Date(b.time));
+  for (const x of evs) {
+    const tp = TOPIC[x.topic];
+    if (!tp || !LANE[tp.from]) continue;
+    rows.push({ kind: 'event', from: tp.from, to: tp.to.filter((c) => LANE[c]), label: eventName(x), at: ms(new Date(x.time).getTime()), color: tp.color });
+  }
+  const final = J.order && (J.order.status === 'CONFIRMED' || J.order.status === 'CANCELLED');
+  if (final && J.finalAt) rows.push({ kind: 'http', from: 'order', to: 'client', label: t('q.final', { status: J.order.status }), at: ms(J.finalAt), color: J.order.status === 'CONFIRMED' ? 'var(--green)' : 'var(--red)' });
+
+  const top = 58;
+  const freeH = 28;
+  const replyIdx = rows.findIndex((x) => x.reply);
+  const yOf = (i) => top + 22 + i * ROW + (replyIdx >= 0 && i > replyIdx ? freeH : 0);
+  const height = yOf(rows.length) + (final ? 6 : 30);
+  const root = svg('svg', { viewBox: `0 0 1000 ${height}`, class: 'seq', role: 'img', 'aria-label': t('q.title') });
+
+  // lanes
+  for (const l of LANES) {
+    const who = l.id === 'client';
+    root.append(svg('line', { x1: l.x, y1: top - 8, x2: l.x, y2: height, class: 'lane-line' }));
+    root.append(svg('rect', { x: l.x - 78, y: 4, width: 156, height: 44, rx: 4, class: 'lane-head' + (who ? ' who' : '') }));
+    root.append(svg('text', { x: l.x, y: 23, 'text-anchor': 'middle', class: 'lane-name' + (who ? ' who' : ''), text: who ? t(kaspi ? 'q.kaspi' : 'q.customer') : l.name }));
+    root.append(svg('text', { x: l.x, y: 39, 'text-anchor': 'middle', class: 'lane-sub', style: who ? 'fill:var(--safety-ink)' : '', text: t(who ? (kaspi ? 'q.kaspiSub' : 'q.customerSub') : l.sub) }));
+  }
+  // the customer is busy only between the request and the first answer
+  if (replyIdx >= 0) {
+    root.append(svg('rect', { x: LANE.client.x - 5, y: yOf(0), width: 10, height: yOf(replyIdx) - yOf(0), class: 'lane-wait' }));
+    root.append(svg('text', { x: LANE.client.x - 12, y: (yOf(0) + yOf(replyIdx)) / 2 + 4, 'text-anchor': 'end', class: 'msg-time', text: t('q.wait', { ms: J.replyMs }) }));
+    const fy = yOf(replyIdx) + 10;
+    root.append(svg('rect', { x: 0, y: fy, width: 1000, height: freeH - 6, class: 'free-band' }));
+    root.append(svg('text', { x: LANE.client.x + 18, y: fy + 16, class: 'free-text', text: t('q.free') }));
+  }
+
+  rows.forEach((row, i) => {
+    const y = yOf(i);
+    const g = svg('g', { class: i >= (J.seqShown || 0) ? 'seq-row' : '' });
+    const x1 = LANE[row.from].x;
+    const time = row.at !== undefined ? `+${fmtNum(row.at)} ms` : '';
+    if (row.kind === 'http') {
+      const x2 = LANE[row.to].x;
+      seqArrow(g, x1 + (x2 > x1 ? 6 : -6), x2 + (x2 > x1 ? -6 : 6), y, row.color, row.dash);
+      const lx = Math.min(x1, x2) + 12;
+      g.append(svg('text', { x: lx, y: y - 7, class: 'msg-label' }, svg('tspan', { text: row.label + '  ' }), svg('tspan', { class: 'msg-time', text: time })));
+    } else {
+      const k = LANE.kafka.x;
+      seqArrow(g, x1 + (k > x1 ? 6 : -6), k + (k > x1 ? -4 : 4), y, row.color, false);
+      for (const c of row.to) {
+        const x2 = LANE[c].x;
+        seqArrow(g, k + (x2 > k ? 4 : -4), x2 + (x2 > k ? -6 : 6), y, row.color, true);
+      }
+      g.append(svg('circle', { cx: k, cy: y, r: 4.5, style: `fill:${row.color}` }));
+      const lx = Math.min(x1, k) + 12;
+      g.append(svg('text', { x: lx, y: y - 7, class: 'msg-label', style: `fill:${row.color};font-weight:600` }, svg('tspan', { text: row.label + '  ' }), svg('tspan', { class: 'msg-time', text: time })));
+    }
+    root.append(g);
+  });
+  if (!final) root.append(svg('text', { x: LANE.order.x, y: height - 8, 'text-anchor': 'middle', class: 'msg-time', text: t('q.pending') }));
+  J.seqShown = rows.length;
+  return root;
+}
+
 function drawJourney() {
   const box = $('#journey');
   if (!J) {
@@ -584,15 +690,18 @@ function drawJourney() {
   put(box,
     el('h2', {}, t(J.title, { id: short(J.id) })),
     el('div', { class: 'journey' }, stops),
-    chips.length ? [el('h3', {}, t('j.events')), el('div', { class: 'chips' }, chips)] : null,
+    J.t0 ? [el('h3', {}, t('q.title')), el('p', { class: 'small muted', style: 'margin:0;max-width:95ch' }, t('q.lede')), drawSequence(J)] : null,
+    chips.length && !J.t0 ? [el('h3', {}, t('j.events')), el('div', { class: 'chips' }, chips)] : null,
     hist.length ? [el('h3', {}, t('j.history')), el('table', {},
       el('tr', {}, el('th', {}, t('j.change')), el('th', {}, t('j.cause')), el('th', { class: 'n' }, t('j.after'))), hist)] : null,
     stockTable(J.sku, J.before, J.after));
 }
 
-async function track(orderId, sku, before, title) {
+async function track(orderId, sku, before, title, timing = {}) {
   const gen = ++jGen;
-  J = { kind: 'order', id: orderId, sku, before, after: null, order: null, hist: [], related: [], title };
+  J = Object.assign({ kind: 'order', id: orderId, sku, before, after: null, order: null, hist: [], related: [], title }, timing);
+  // events may have arrived before the order id was known
+  for (const x of entries) if (x.kind === 'kafka' && x.key === orderId && !J.related.includes(x)) J.related.push(x);
   const me = J;
   const watcher = (x) => { if (x.key === orderId) { me.related.push(x); if (gen === jGen) drawJourney(); } };
   watchers.add(watcher);
@@ -605,8 +714,13 @@ async function track(orderId, sku, before, title) {
     ]);
     if (o.ok) me.order = o.data.order;
     if (h.ok) me.hist = h.data.history || [];
+    const done = me.order && (me.order.status === 'CONFIRMED' || me.order.status === 'CANCELLED');
+    if (done) {
+      me.finalAt = Date.now();
+      if (me.client !== 'kaspi' && gen === jGen) clientState('d.sees', { status: me.order.status }, false);
+    }
     if (gen === jGen) drawJourney();
-    if (me.order && (me.order.status === 'CONFIRMED' || me.order.status === 'CANCELLED')) break;
+    if (done) break;
     await sleep(350);
   }
   for (let i = 0; i < 6 && gen === jGen; i++) {
@@ -635,12 +749,16 @@ async function placeOrder(title, quietResult) {
   const sku = body.items[0].sku;
   const before = await stockOf(sku);
   animateHttp('order');
+  clientState('d.waiting', {}, true);
+  const t0 = Date.now();
   const r = await api('POST', '/svc/order/orders', { body, headers: { 'Idempotency-Key': 'web-' + rid() } });
   if (r.status === 201) {
+    clientState('d.got', { ms: r.ms }, false);
     lastOrder = { id: r.data.order.id, lsn: r.data.writeLsn };
     if (!quietResult) say('res.created', { id: short(lastOrder.id), ms: r.ms }, 'ok');
-    await track(lastOrder.id, sku, before, title);
+    await track(lastOrder.id, sku, before, title, { t0, replyMs: r.ms, client: 'web' });
   } else {
+    clientState(null);
     say('res.error', failMsg(r), 'bad');
   }
   return r;
@@ -677,6 +795,7 @@ function bindScenarios() {
     const sku = skuSel.value;
     const before = await stockOf(sku);
     animateHttp('kaspi');
+    const t0 = Date.now();
     const r = await api('POST', '/svc/marketplace/simulate/kaspi-order', {
       body: { customer: 'kaspi-' + rid().slice(0, 4), items: [{ sku, qty: 1 }], duplicates: 5 },
     });
@@ -684,7 +803,7 @@ function bindScenarios() {
     const resp = r.data.responses || [];
     const ids = [...new Set(resp.map((x) => x.orderId).filter(Boolean))];
     say('res.kaspi', { sent: r.data.webhooksSent, n: ids.length, rep: resp.filter((x) => x.replayed).length }, ids.length === 1 ? 'ok' : 'bad');
-    if (ids[0]) { lastOrder = { id: ids[0], lsn: '' }; await track(ids[0], sku, before, 'j.kaspi'); }
+    if (ids[0]) { lastOrder = { id: ids[0], lsn: '' }; await track(ids[0], sku, before, 'j.kaspi', { t0, replyMs: r.ms, client: 'kaspi' }); }
   });
 
   b('#a-flash', async () => {
@@ -788,6 +907,14 @@ function renderOpList() {
   }
 }
 $('#ep-search').addEventListener('input', renderOpList);
+
+function openApiFor(tag) {
+  $('#ep-search').value = tag;
+  renderOpList();
+  const first = ops.find((o) => o.op.tags[0] === tag);
+  if (first) showOp(first);
+  openView('api');
+}
 
 const deref = (s) => (s && s.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
 
@@ -1148,12 +1275,36 @@ function setLang(l) {
 }
 for (const b of document.querySelectorAll('.langs button')) b.addEventListener('click', () => setLang(b.dataset.lang));
 
+function paintTheme() {
+  const cur = document.documentElement.dataset.theme;
+  for (const b of document.querySelectorAll('.themes button')) b.setAttribute('aria-pressed', String(b.dataset.themeSet === cur));
+}
+for (const b of document.querySelectorAll('.themes button')) {
+  b.addEventListener('click', () => {
+    document.documentElement.dataset.theme = b.dataset.themeSet;
+    localStorage.setItem('omnistock.theme', b.dataset.themeSet);
+    paintTheme();
+  });
+}
+
+// 1, 2, 3 switch tabs (handy while presenting)
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+  const v = { 1: 'flow', 2: 'api', 3: 'cluster' }[e.key];
+  if (v) openView(v);
+});
+
+// every runs fn periodically, but not while the browser tab is hidden.
 function every(ms, fn) {
-  const tick = async () => { try { await fn(); } catch { /* next tick */ } setTimeout(tick, ms); };
+  const tick = async () => {
+    if (!document.hidden) { try { await fn(); } catch { /* next tick */ } }
+    setTimeout(tick, ms);
+  };
   tick();
 }
 
 applyStatic();
+paintTheme();
 drawDiagram();
 fillFilter();
 renderFeed();
@@ -1166,7 +1317,7 @@ loadProducts();
 syncOutage();
 loadSpec();
 openView(location.hash.slice(1) || 'flow');
-every(2000, pollHealth);
-every(3000, pollKafka);
-every(3000, pollLeader);
-every(2500, () => (view === 'cluster' && !document.hidden ? renderCluster() : null));
+every(5000, pollHealth);
+every(5000, pollKafka);
+every(4000, pollLeader);
+every(4000, () => (view === 'cluster' ? renderCluster() : null));

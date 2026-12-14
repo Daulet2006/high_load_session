@@ -150,7 +150,7 @@ if (Want 10) {
     Push-Location $Root
     go run ./tools/encbench
     Pop-Location
-    Note 'Kafka UI (http://localhost:8080) shows the binary protobuf payloads and the event-type header'
+    Note 'Console http://localhost:8090 shows the decoded events; Kafka UI (docker compose --profile tools up -d kafka-ui, :8080) shows the raw protobuf bytes'
     Wait-Demo
 }
 

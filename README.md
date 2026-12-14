@@ -28,7 +28,7 @@ The project is a working product that can grow into a SaaS for multichannel shop
 You need Docker Desktop (at least 6 GB RAM for Docker) and PowerShell 7 (`pwsh`). Go 1.27 is only needed for tests and `encbench`.
 
 ```powershell
-docker compose up -d --build   # 25 containers, first build takes 3-5 min
+docker compose up -d --build   # 24 containers, first build takes 3-5 min
 docker compose ps              # all healthy; kafka-init and mongo-init Exited (0)
 pwsh ./scripts/seed.ps1        # 14 products on 2 shards
 ```
@@ -39,15 +39,18 @@ Then open **http://localhost:8090**.
 |---|---|
 | `pwsh ./scripts/demo.ps1` | step by step demo in the terminal (`-NoPause`, `-From 5`) |
 | `docker compose logs -f order-service` | saga logs: `[PRODUCED]`, `[CONSUMED]`, `[SAGA]` |
+| `docker compose --profile tools up -d kafka-ui` | optional Kafka UI on :8080 (not started by default, it is a heavy JVM) |
 | `docker compose down -v` | stop and delete all data |
+
+Idle, the stack uses about 0.25 CPU core and under 2 GB RAM (before tuning: 2 cores, 2.9 GB): health checks run often only while containers start, Kafka runs a light JVM, outbox relays wake on PostgreSQL `NOTIFY` instead of polling.
 
 ## Web console
 
-http://localhost:8090, service `console`. It has no outside dependencies and works offline. The interface is in English, Russian and Kazakh (switch in the top right corner or `?lang=ru`, `?lang=kk`).
+http://localhost:8090, service `console`. It has no outside dependencies and works offline. The interface is in English, Russian and Kazakh (`?lang=ru`, `?lang=kk`), with a light and a dark theme. Keys 1, 2, 3 switch tabs.
 
 | Tab | What you see |
 |---|---|
-| **Live flow** | Services and Kafka topics. Every real event moves across the diagram. Scenario buttons: order, declined card, Kaspi webhook sent 5 times, flash sale, restock, Kaspi outage and dead letters. For the last order: each saga step with timing, status history, stock in PostgreSQL, MongoDB and Kaspi. |
+| **Live flow** | Services and Kafka topics. Every real event moves across the diagram. Scenario buttons: order, declined card, Kaspi webhook sent 5 times, flash sale, restock, Kaspi outage and dead letters. For the last order: a step by step sequence diagram with real times (the customer waits only for the first answer, the rest runs through Kafka), status history, stock in PostgreSQL, MongoDB and Kaspi. Click a service to open its API. |
 | **API** | OpenAPI 3 reference for all 37 endpoints ([`openapi.json`](services/console/web/static/openapi.json)). For each: what happens inside, which events are published, a request form, the response with headers, the Kafka events that followed, and a ready `curl`. |
 | **Cluster** | Kafka brokers with partition leaders and ISR, inventory leader and fencing token (freeze button), PostgreSQL replication, MongoDB replica set, circuit breakers, payment failure settings, stock and its copies, shard map, ROLLUP stats. |
 
@@ -91,7 +94,7 @@ make flash              # 1000 buyers, 50 items, through the whole saga
 | **console** | web console: live Kafka stream (SSE), OpenAPI, cluster state | none | 8090 |
 | Kafka ×3 (KRaft) | event bus | log | 29092-29094 |
 | etcd ×3 | consensus: leader election, fencing | Raft log | 2379 |
-| Kafka UI | topics, partitions, consumer lag | none | 8080 |
+| Kafka UI (optional, `--profile tools`) | topics, partitions, consumer lag | none | 8080 |
 
 All services are written in **Go**: one module `omnistock`, shared code in `pkg/`.
 
@@ -152,7 +155,7 @@ Database schemas: `schema.sql` in order, inventory and payment services; shared 
 |---|---|---|
 | Database per service | services deploy, scale and fail on their own | no cross-service JOIN or transaction, so a saga is needed |
 | Inventory is the only source of truth for stock | the gRPC check in order is only a fast filter; one atomic `UPDATE ... WHERE available >= qty` decides | at a flash sale the API accepts more orders than get confirmed |
-| Transactional outbox | the change and its event are saved in one transaction; Kafka down means events wait | a relay process and an extra table |
+| Transactional outbox | the change and its event are saved in one transaction; Kafka down means events wait; the relay wakes on `NOTIFY` at commit | a relay process and an extra table |
 | At-least-once plus idempotency | duplicates are absorbed by `inbox`, primary keys, versions and Idempotency-Key | every consumer has to be written with care |
 | Orchestrated saga, not 2PC | no locks held across services, no blocked coordinator | intermediate states are visible; compensations are needed |
 | Hash sharding with virtual buckets | even spread; a new shard takes whole buckets | queries not by SKU go to every shard |

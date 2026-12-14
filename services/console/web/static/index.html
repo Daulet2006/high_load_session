@@ -4,19 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OmniStock console</title>
+<script>
+  // theme before first paint: saved choice, else the system setting
+  document.documentElement.dataset.theme = localStorage.getItem('omnistock.theme')
+    || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <div class="wordmark"><span class="crate" aria-hidden="true"></span>OmniStock</div>
   <nav class="tabs" role="tablist">
-    <button role="tab" data-view="flow" aria-selected="true" data-i18n="tab.flow"></button>
-    <button role="tab" data-view="api" aria-selected="false" data-i18n="tab.api"></button>
-    <button role="tab" data-view="cluster" aria-selected="false" data-i18n="tab.cluster"></button>
+    <button role="tab" data-view="flow" aria-selected="true"><span data-i18n="tab.flow"></span><kbd>1</kbd></button>
+    <button role="tab" data-view="api" aria-selected="false"><span data-i18n="tab.api"></span><kbd>2</kbd></button>
+    <button role="tab" data-view="cluster" aria-selected="false"><span data-i18n="tab.cluster"></span><kbd>3</kbd></button>
   </nav>
   <div class="top-right">
     <div class="health" id="health"><span class="lights" id="lights"></span><span id="health-text"></span></div>
-    <div class="langs" role="group" aria-label="Language">
+    <div class="seg themes" role="group" aria-label="Theme">
+      <button data-theme-set="light" data-i18n="theme.light"></button>
+      <button data-theme-set="dark" data-i18n="theme.dark"></button>
+    </div>
+    <div class="seg langs" role="group" aria-label="Language">
       <button data-lang="en" aria-pressed="true">EN</button>
       <button data-lang="ru" aria-pressed="false">RU</button>
       <button data-lang="kk" aria-pressed="false">KZ</button>
@@ -33,6 +42,12 @@
           <h2 data-i18n="flow.title"></h2>
           <p class="lede" data-i18n="flow.lede"></p>
           <svg id="diagram" viewBox="0 0 1000 440" role="img" aria-label="Services and Kafka topics"></svg>
+          <div class="legend-line">
+            <span data-i18n="lg.sync"></span>
+            <span class="dash" data-i18n="lg.async"></span>
+            <span class="box" data-i18n="lg.parcel"></span>
+            <em class="muted" data-i18n="lg.click"></em>
+          </div>
         </div>
 
         <div class="panel try">

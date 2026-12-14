@@ -47,11 +47,19 @@ func Enqueue(ctx context.Context, tx pgx.Tx, topic, key string, msg proto.Messag
 	if err != nil {
 		return fmt.Errorf("encode %T: %w", msg, err)
 	}
-	_, err = tx.Exec(ctx,
-		`INSERT INTO outbox (topic, message_key, event_type, payload) VALUES ($1, $2, $3, $4)`,
+	// pg_notify inside the transaction is delivered only at COMMIT, so the
+	// relay wakes exactly when the row becomes visible, on any instance.
+	_, err = tx.Exec(ctx, `
+		WITH ins AS (
+			INSERT INTO outbox (topic, message_key, event_type, payload) VALUES ($1, $2, $3, $4) RETURNING id
+		)
+		SELECT pg_notify('`+notifyChannel+`', '') FROM ins`,
 		topic, key, eventType(msg), payload)
 	return err
 }
+
+// notifyChannel is the PostgreSQL LISTEN/NOTIFY channel that wakes relays.
+const notifyChannel = "outbox_new"
 
 // eventType names the concrete event, e.g. "OrderEvent.created".
 func eventType(msg proto.Message) string {
@@ -78,14 +86,19 @@ func NewRelay(name string, pool *pgxpool.Pool, writer *kafka.Writer) *Relay {
 }
 
 const (
-	pollInterval = 100 * time.Millisecond
+	idleInterval = time.Second // fallback poll; also the retry pace when Kafka is down
 	batchSize    = 200
 )
 
-// Run polls until ctx is cancelled. If Kafka is unavailable the rows simply
-// stay unpublished and are retried on the next tick: no event is lost.
+// Run publishes until ctx is cancelled. The relay sleeps until PostgreSQL
+// notifies it (an Enqueue committed) and polls once a second as a fallback,
+// so an idle service makes one cheap query per second instead of ten, and a
+// committed event is still sent within milliseconds. If Kafka is unavailable
+// the rows stay unpublished and are retried on the next tick: no event is lost.
 func (r *Relay) Run(ctx context.Context) error {
-	tick := time.NewTicker(pollInterval)
+	wake := make(chan struct{}, 1)
+	go r.listen(ctx, wake)
+	tick := time.NewTicker(idleInterval)
 	defer tick.Stop()
 	cleanup := time.NewTicker(time.Minute)
 	defer cleanup.Stop()
@@ -107,7 +120,33 @@ func (r *Relay) Run(ctx context.Context) error {
 			return nil
 		case <-cleanup.C:
 			_, _ = r.pool.Exec(ctx, `DELETE FROM outbox WHERE published_at < now() - interval '1 hour'`)
+		case <-wake:
 		case <-tick.C:
+		}
+	}
+}
+
+// listen holds one connection in LISTEN mode and turns notifications into
+// wake-ups. On any error it reconnects; meanwhile the 1 s poll keeps working.
+func (r *Relay) listen(ctx context.Context, wake chan<- struct{}) {
+	for ctx.Err() == nil {
+		conn, err := r.pool.Acquire(ctx)
+		if err == nil {
+			_, err = conn.Exec(ctx, "LISTEN "+notifyChannel)
+			for err == nil {
+				if _, err = conn.Conn().WaitForNotification(ctx); err == nil {
+					select {
+					case wake <- struct{}{}:
+					default: // a wake-up is already pending
+					}
+				}
+			}
+			_ = conn.Conn().Close(context.Background()) // do not return a listening conn to the pool
+			conn.Release()
+		}
+		if ctx.Err() == nil {
+			slog.Warn("outbox listener reconnecting", "relay", r.name, "err", err)
+			time.Sleep(idleInterval)
 		}
 	}
 }

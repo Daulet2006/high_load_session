@@ -89,13 +89,16 @@ func RunGroup(ctx context.Context, cfg ConsumerConfig, h Handler) error {
 
 func runReader(ctx context.Context, cfg ConsumerConfig, worker int, h Handler) error {
 	r := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:           cfg.Brokers,
-		GroupID:           cfg.GroupID,
-		GroupTopics:       cfg.Topics,
-		StartOffset:       kafka.FirstOffset,
-		MinBytes:          1,
-		MaxBytes:          10e6,
-		MaxWait:           250 * time.Millisecond,
+		Brokers:     cfg.Brokers,
+		GroupID:     cfg.GroupID,
+		GroupTopics: cfg.Topics,
+		StartOffset: kafka.FirstOffset,
+		MinBytes:    1,
+		MaxBytes:    10e6,
+		// MaxWait is how long the broker holds an empty fetch. A new message
+		// ends the wait at once, so a long value adds no latency and only
+		// cuts idle fetch requests.
+		MaxWait:           2 * time.Second,
 		SessionTimeout:    6 * time.Second,
 		RebalanceTimeout:  5 * time.Second,
 		HeartbeatInterval: time.Second,

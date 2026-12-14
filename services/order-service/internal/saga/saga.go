@@ -44,10 +44,10 @@ func (e Event) String() string {
 type Action int
 
 const (
-	RequestPayment Action = iota + 1 // -> payment.commands
-	RequestRefund                    // -> payment.commands (compensation of a payment)
-	PublishConfirmed                 // -> order.events (inventory: held -> sold)
-	PublishCancelled                 // -> order.events (inventory: release stock = compensation)
+	RequestPayment   Action = iota + 1 // -> payment.commands
+	RequestRefund                      // -> payment.commands (compensation of a payment)
+	PublishConfirmed                   // -> order.events (inventory: held -> sold)
+	PublishCancelled                   // -> order.events (inventory: release stock = compensation)
 )
 
 // Decision is the result of applying an event to the current status.

@@ -13,8 +13,8 @@ import (
 
 	"omnistock/pkg/election"
 	"omnistock/pkg/httpx"
-	"omnistock/services/inventory-service/internal/shard"
 	"omnistock/services/inventory-service/internal/service"
+	"omnistock/services/inventory-service/internal/shard"
 	"omnistock/services/inventory-service/internal/store"
 )
 
@@ -278,4 +278,3 @@ func atoi(s string, def int) int {
 	}
 	return def
 }
-

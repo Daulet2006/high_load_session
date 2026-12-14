@@ -5,6 +5,17 @@
 // Technical names (Kafka, PENDING, OrderCreated, gRPC) stay as they are in every language.
 const I18N = {
   en: {
+    'theme.light': 'Light', 'theme.dark': 'Dark',
+    'lg.sync': 'request and answer (REST, gRPC)', 'lg.async': 'read from Kafka', 'lg.parcel': 'a real event',
+    'lg.click': 'Click a service to open its API.',
+    'd.waiting': 'waiting for the answer', 'd.got': 'got PENDING in {ms} ms', 'd.sees': 'sees {status}',
+    'q.title': 'Step by step', 'q.lede': 'The customer waits only for the first answer. Holding the stock and taking the money happen after it, through Kafka, without the customer. The page then asks for the status again and shows the result.',
+    'q.customer': 'Customer', 'q.customerSub': 'web shop, till', 'q.kaspi': 'Kaspi', 'q.kaspiSub': 'webhook',
+    'q.orderSub': 'saga', 'q.kafkaSub': 'event log', 'q.inventorySub': 'stock', 'q.paymentSub': 'money',
+    'q.post': 'POST /orders', 'q.webhook': 'webhook, sent 5 times', 'q.grpc': 'gRPC: prices and a quick stock check',
+    'q.reply': '201 PENDING: order accepted', 'q.replyKaspi': '201 to the first copy, the other 4 get the same order',
+    'q.free': 'The customer has an answer and is free. Everything below runs without them.',
+    'q.wait': 'waits {ms} ms', 'q.final': '{status}: the page asks again and shows it', 'q.pending': 'still running...',
     'tab.flow': 'Live flow', 'tab.api': 'API', 'tab.cluster': 'Cluster',
     'health': '{n} of {t} services up',
 
@@ -105,6 +116,17 @@ const I18N = {
   },
 
   ru: {
+    'theme.light': 'Светлая', 'theme.dark': 'Тёмная',
+    'lg.sync': 'запрос и ответ (REST, gRPC)', 'lg.async': 'чтение из Kafka', 'lg.parcel': 'настоящее событие',
+    'lg.click': 'Нажмите на сервис, чтобы открыть его API.',
+    'd.waiting': 'ждёт ответа', 'd.got': 'получил PENDING за {ms} ms', 'd.sees': 'видит {status}',
+    'q.title': 'Шаг за шагом', 'q.lede': 'Покупатель ждёт только первый ответ. Бронь товара и списание денег идут после него, через Kafka, уже без покупателя. Потом страница снова спрашивает статус и показывает результат.',
+    'q.customer': 'Покупатель', 'q.customerSub': 'сайт, касса', 'q.kaspi': 'Kaspi', 'q.kaspiSub': 'вебхук',
+    'q.orderSub': 'сага', 'q.kafkaSub': 'лог событий', 'q.inventorySub': 'склад', 'q.paymentSub': 'деньги',
+    'q.post': 'POST /orders', 'q.webhook': 'вебхук, 5 раз', 'q.grpc': 'gRPC: цены и быстрая проверка наличия',
+    'q.reply': '201 PENDING: заказ принят', 'q.replyKaspi': '201 первой копии, остальные 4 получают тот же заказ',
+    'q.free': 'У покупателя есть ответ, он свободен. Всё ниже идёт без него.',
+    'q.wait': 'ждёт {ms} ms', 'q.final': '{status}: страница спросила снова и показала', 'q.pending': 'ещё идёт...',
     'tab.flow': 'Живой поток', 'tab.api': 'API', 'tab.cluster': 'Кластер',
     'health': '{n} из {t} сервисов работают',
 
@@ -205,6 +227,17 @@ const I18N = {
   },
 
   kk: {
+    'theme.light': 'Жарық', 'theme.dark': 'Қараңғы',
+    'lg.sync': 'сұраныс пен жауап (REST, gRPC)', 'lg.async': 'Kafka-дан оқу', 'lg.parcel': 'нақты оқиға',
+    'lg.click': 'API-ін ашу үшін сервисті басыңыз.',
+    'd.waiting': 'жауап күтуде', 'd.got': '{ms} ms ішінде PENDING алды', 'd.sees': '{status} көреді',
+    'q.title': 'Қадам бойынша', 'q.lede': 'Сатып алушы тек бірінші жауапты күтеді. Тауарды брондау мен ақшаны алу одан кейін, Kafka арқылы, сатып алушысыз жүреді. Содан соң бет мәртебені қайта сұрап, нәтижені көрсетеді.',
+    'q.customer': 'Сатып алушы', 'q.customerSub': 'сайт, касса', 'q.kaspi': 'Kaspi', 'q.kaspiSub': 'вебхук',
+    'q.orderSub': 'сага', 'q.kafkaSub': 'оқиғалар логы', 'q.inventorySub': 'қойма', 'q.paymentSub': 'ақша',
+    'q.post': 'POST /orders', 'q.webhook': 'вебхук, 5 рет', 'q.grpc': 'gRPC: бағалар және қалдықты жылдам тексеру',
+    'q.reply': '201 PENDING: тапсырыс қабылданды', 'q.replyKaspi': 'бірінші көшірмеге 201, қалған 4-еуі сол тапсырысты алады',
+    'q.free': 'Сатып алушыда жауап бар, ол бос. Төмендегінің бәрі онсыз жүреді.',
+    'q.wait': '{ms} ms күтеді', 'q.final': '{status}: бет қайта сұрап, көрсетті', 'q.pending': 'әлі жүріп жатыр...',
     'tab.flow': 'Тірі ағын', 'tab.api': 'API', 'tab.cluster': 'Кластер',
     'health': '{t} сервистің {n} жұмыс істейді',
 
