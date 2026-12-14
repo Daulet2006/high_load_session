@@ -46,7 +46,7 @@ make flash                # 1000 покупателей, 50 единиц тов�
 
 | Сервис | Ответственность | Хранилище | Порт (host) |
 |---|---|---|---|
-| **order-service** | приём заказов из всех каналов, оркестратор саги, идемпотентность | PostgreSQL primary `:5441` + streaming replica `:5442` | 8081 |
+| **order-service** | приём заказов из всех каналов, оркестратор саги, идемпотентность | PostgreSQL primary `:5441` + streaming replica `:5446` | 8081 |
 | **inventory-service ×2** | товары и остатки, резервирование, gRPC-API, истечение броней (на лидере) | PostgreSQL, 2 шарда `:5443`, `:5444` | 8082, 8083 (gRPC 9191, 9192) |
 | **payment-service** | mock-провайдер платежей, double-entry ledger, refunds | PostgreSQL `:5445` | 8084 |
 | **catalog-service** | CQRS read model: поиск, фильтры, фасеты | MongoDB replica set ×3 `:27021-27023` | 8085 |

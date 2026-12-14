@@ -45,7 +45,7 @@ func run() error {
 		return err
 	}
 	defer primary.Close()
-	replica, err := pgxx.Connect(ctx, envx.String("REPLICA_URL", "postgres://app:app@localhost:5442/orders"), 30)
+	replica, err := pgxx.Connect(ctx, envx.String("REPLICA_URL", "postgres://app:app@localhost:5446/orders"), 30)
 	if err != nil {
 		return err
 	}
