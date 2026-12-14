@@ -1,8 +1,6 @@
 'use strict';
 
-/* =====================================================================
-   helpers
-   ===================================================================== */
+/* ---------------------------------------------------------------- helpers */
 const $ = (s, root = document) => root.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -18,7 +16,7 @@ function el(tag, attrs, ...kids) {
     else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of kids.flat()) {
+  for (const c of kids.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
     n.append(c.nodeType ? c : document.createTextNode(String(c)));
   }
@@ -27,15 +25,14 @@ function el(tag, attrs, ...kids) {
 
 // put replaces the children of node, skipping empty values.
 function put(node, ...kids) {
-  node.replaceChildren(...kids.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  node.replaceChildren(...kids.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
 }
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 function svg(tag, attrs, ...kids) {
   const n = document.createElementNS(SVGNS, tag);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (k === 'class') n.setAttribute('class', v);
-    else if (k === 'text') n.textContent = v;
+    if (k === 'text') n.textContent = v;
     else n.setAttribute(k, v);
   }
   for (const c of kids.flat()) if (c) n.append(c);
@@ -56,139 +53,146 @@ function jsonHTML(v) {
 }
 
 function clock(d) {
-  const t = d instanceof Date ? d : new Date(d);
-  return t.toLocaleTimeString('ru-RU', { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  const x = d instanceof Date ? d : new Date(d);
+  const p = (n, l = 2) => String(n).padStart(l, '0');
+  return `${p(x.getHours())}:${p(x.getMinutes())}:${p(x.getSeconds())}.${p(x.getMilliseconds(), 3)}`;
 }
 
-/* =====================================================================
-   model of the system
-   ===================================================================== */
-const SERVICES = [
-  { id: 'order', label: 'order' },
-  { id: 'inventory-1', label: 'inventory-1' },
-  { id: 'inventory-2', label: 'inventory-2' },
-  { id: 'payment', label: 'payment' },
-  { id: 'catalog', label: 'catalog' },
-  { id: 'channel-sync', label: 'channel-sync' },
-  { id: 'marketplace', label: 'marketplace' },
-];
+// loc reads a localized field of an OpenAPI object (x-i18n extension).
+function loc(obj, field) {
+  if (!obj) return '';
+  const tr = obj['x-i18n'] && obj['x-i18n'][LANG];
+  return (tr && tr[field] !== undefined ? tr[field] : obj[field]) ?? '';
+}
 
-// Topology nodes (SVG coordinates, viewBox 1000 x 420).
+/* ---------------------------------------------------------------- model */
+const SERVICES = ['order', 'inventory-1', 'inventory-2', 'payment', 'catalog', 'channel-sync', 'marketplace'];
+
+// Diagram nodes, SVG coordinates in a 1000 x 440 view.
 const NODES = {
-  clients:      { x: 110, y: 12,  w: 170, h: 46, title: 'Клиенты', sub: 'сайт · касса · REST', ext: true },
-  etcd:         { x: 330, y: 12,  w: 160, h: 46, title: 'etcd ×3 (Raft)', sub: 'выбор лидера', ext: true },
-  marketplace:  { x: 890, y: 12,  w: 160, h: 46, title: 'Kaspi / сайт', sub: 'marketplace-mock', ext: true, svc: ['marketplace'] },
-  order:        { x: 110, y: 104, w: 160, h: 70, title: 'order', sub: 'PG primary + replica', svc: ['order'] },
-  inventory:    { x: 330, y: 104, w: 160, h: 70, title: 'inventory ×2', sub: 'PG 2 шарда', svc: ['inventory-1', 'inventory-2'] },
-  payment:      { x: 530, y: 104, w: 160, h: 70, title: 'payment', sub: 'PG ledger, SERIALIZABLE', svc: ['payment'] },
-  catalog:      { x: 720, y: 104, w: 160, h: 70, title: 'catalog', sub: 'MongoDB replica set', svc: ['catalog'] },
-  'channel-sync': { x: 890, y: 104, w: 160, h: 70, title: 'channel-sync', sub: 'retry · breaker · DLQ', svc: ['channel-sync'] },
+  clients:        { x: 120, y: 14,  w: 150, h: 50, ext: true, title: 'd.clients', sub: 'd.clientsSub' },
+  etcd:           { x: 340, y: 14,  w: 160, h: 50, ext: true, title: 'd.etcd', sub: 'd.etcdSub' },
+  marketplace:    { x: 900, y: 14,  w: 150, h: 50, ext: true, title: 'd.market', sub: 'd.marketSub', svc: ['marketplace'] },
+  order:          { x: 120, y: 112, w: 150, h: 72, title: 'd.order', sub: 'd.orderSub', svc: ['order'] },
+  inventory:      { x: 340, y: 112, w: 160, h: 72, title: 'd.inventory', sub: 'd.inventorySub', svc: ['inventory-1', 'inventory-2'] },
+  payment:        { x: 545, y: 112, w: 150, h: 72, title: 'd.payment', sub: 'd.paymentSub', svc: ['payment'] },
+  catalog:        { x: 725, y: 112, w: 150, h: 72, title: 'd.catalog', sub: 'd.catalogSub', svc: ['catalog'] },
+  'channel-sync': { x: 900, y: 112, w: 150, h: 72, title: 'd.sync', sub: 'd.syncSub', svc: ['channel-sync'] },
 };
 
-// Kafka topics: who writes, who reads. Order chosen to keep the lines short.
+// Kafka topics: who writes and who reads.
 const TOPICS = [
-  { name: 'order.events',     color: '#4c9aff', from: 'order',        to: ['inventory'] },
-  { name: 'inventory.events', color: '#3fb950', from: 'inventory',    to: ['order'] },
-  { name: 'payment.commands', color: '#a371f7', from: 'order',        to: ['payment'] },
-  { name: 'payment.events',   color: '#db61a2', from: 'payment',      to: ['order'] },
-  { name: 'stock.changes',    color: '#39c5cf', from: 'inventory',    to: ['catalog', 'channel-sync'] },
-  { name: 'product.catalog',  color: '#d29922', from: 'inventory',    to: ['catalog'] },
-  { name: 'stock.sync.dlq',   color: '#f85149', from: 'channel-sync', to: [] },
+  { name: 'order.events',     color: '#2f6fdb', from: 'order',        to: ['inventory'] },
+  { name: 'inventory.events', color: '#1f8a4c', from: 'inventory',    to: ['order'] },
+  { name: 'payment.commands', color: '#7a4cd9', from: 'order',        to: ['payment'] },
+  { name: 'payment.events',   color: '#c23c8a', from: 'payment',      to: ['order'] },
+  { name: 'stock.changes',    color: '#0f8c9c', from: 'inventory',    to: ['catalog', 'channel-sync'] },
+  { name: 'product.catalog',  color: '#b07a00', from: 'inventory',    to: ['catalog'] },
+  { name: 'stock.sync.dlq',   color: '#c2352e', from: 'channel-sync', to: [] },
 ];
-const TOPIC = Object.fromEntries(TOPICS.map((t, i) => [t.name, Object.assign(t, { i, x: 22 + i * 138 + 64, count: 0 })]));
-const PILL_Y = 246, PILL_H = 80;
+const TOPIC = Object.fromEntries(TOPICS.map((x, i) => [x.name, Object.assign(x, { i, x: 22 + i * 138 + 64, count: 0, last: '' })]));
+const BIN_Y = 258, BIN_H = 86;
 
-/* =====================================================================
-   topology drawing and animation
-   ===================================================================== */
-const topo = $('#topology');
+// event-type header ("Envelope.field") -> protobuf message name
+const EVENT_NAMES = {
+  'OrderEvent.created': 'OrderCreated', 'OrderEvent.confirmed': 'OrderConfirmed', 'OrderEvent.cancelled': 'OrderCancelled',
+  'PaymentCommand.request': 'RequestPayment', 'PaymentCommand.refund': 'RequestRefund',
+  'PaymentEvent.succeeded': 'PaymentSucceeded', 'PaymentEvent.failed': 'PaymentFailed', 'PaymentEvent.refunded': 'PaymentRefunded',
+  'InventoryEvent.reserved': 'StockReserved', 'InventoryEvent.reservation_failed': 'StockReservationFailed',
+  'InventoryEvent.expired': 'ReservationExpired', 'InventoryEvent.commit_failed': 'StockCommitFailed',
+};
+const eventName = (e) => EVENT_NAMES[e.type] || (e.type ? e.type.split('.')[0] : e.topic);
+
+/* ---------------------------------------------------------------- diagram */
+const diagram = $('#diagram');
 const nodeEls = {};
-const topicEls = {};
-let dotLayer;
+const binEls = {};
 let brokerEls = [];
+let parcelLayer;
 
-function bottom(n, dx = 0) { return [n.x + dx, n.y + n.h]; }
+const bottom = (n, dx = 0) => [n.x + dx, n.y + n.h];
+const off = (tp) => (tp.i - 3) * 7;
+const route = (from, to) => [from, [from[0], from[1] + 22], [to[0], to[1] - 16], to];
+const pathD = (pts) => 'M' + pts.map((p) => p.join(',')).join(' L');
 
+function drawDiagram() {
+  diagram.replaceChildren();
+  const wires = svg('g');
+  const wire = (pts, dash, label, lx, ly, anchor = 'start') => {
+    wires.append(svg('path', { d: pathD(pts), class: 'wire' + (dash ? ' dash' : '') }));
+    if (label) wires.append(svg('text', { x: lx, y: ly, class: 'wire-label', 'text-anchor': anchor, text: label }));
+  };
+  wire([[120, 64], [120, 112]], false, 'REST', 126, 92);
+  wire([[340, 64], [340, 112]], true, 'lease, fencing', 346, 92);
+  wire([[880, 64], [880, 112]], false, 'push', 874, 92, 'end');
+  wire([[920, 64], [920, 112]], true, 'webhook', 926, 92);
+  wire([[195, 148], [260, 148]], true, 'gRPC', 227, 141, 'middle');
 
-function drawTopology() {
-  const links = svg('g');
-  const add = (d, cls = 'link', extra = {}) => links.append(svg('path', Object.assign({ d, class: cls }, extra)));
-  const label = (x, y, t, anchor = 'start') => links.append(svg('text', { x, y, class: 'link-label', 'text-anchor': anchor, text: t }));
-
-  // synchronous links
-  add(`M110,58 L110,104`); label(116, 85, 'REST + Idempotency-Key');
-  add(`M330,58 L330,104`, 'link dashed'); label(336, 85, 'lease, fencing');
-  add(`M870,58 L870,104`); add(`M910,58 L910,104`, 'link dashed');
-  label(864, 85, 'push', 'end'); label(916, 85, 'webhook');
-  add(`M190,139 L250,139`, 'link dashed'); label(220, 132, 'gRPC', 'middle');
-
-  // faint lines from producers to topics and from topics to consumers
-  for (const t of TOPICS) {
-    const p = NODES[t.from];
-    links.append(svg('path', { d: routeD(bottom(p, off(t)), [t.x, PILL_Y]), stroke: t.color, 'stroke-opacity': .16, 'stroke-width': 1.5, fill: 'none' }));
-    for (const c of t.to) {
-      links.append(svg('path', { d: routeD(bottom(NODES[c], off(t)), [t.x, PILL_Y]), stroke: t.color, 'stroke-opacity': .16, 'stroke-width': 1.5, fill: 'none', 'stroke-dasharray': '3 4' }));
+  for (const tp of TOPICS) {
+    wires.append(svg('path', { d: pathD(route(bottom(NODES[tp.from], off(tp)), [tp.x, BIN_Y])), stroke: tp.color, 'stroke-opacity': .3, 'stroke-width': 1.4, fill: 'none' }));
+    for (const c of tp.to) {
+      wires.append(svg('path', { d: pathD(route(bottom(NODES[c], off(tp)), [tp.x, BIN_Y])), stroke: tp.color, 'stroke-opacity': .3, 'stroke-width': 1.4, fill: 'none', 'stroke-dasharray': '3 4' }));
     }
   }
-  topo.append(links);
+  diagram.append(wires);
 
-  // Kafka band
-  const band = svg('g');
-  band.append(svg('rect', { x: 8, y: 208, width: 984, height: 204, rx: 12, class: 'band' }));
-  band.append(svg('text', { x: 24, y: 232, class: 'band-title', text: 'Apache Kafka · 3 брокера (KRaft) · Protobuf · ключ = orderId / sku, значит одна партиция и порядок событий' }));
-  for (const t of TOPICS) {
-    const g = svg('g', { class: 'topic' });
-    g.append(svg('rect', { x: t.x - 64, y: PILL_Y, width: 128, height: PILL_H, rx: 8 }));
-    g.append(svg('rect', { x: t.x - 64, y: PILL_Y, width: 128, height: 4, rx: 2, fill: t.color, stroke: 'none' }));
-    g.append(svg('text', { x: t.x, y: PILL_Y + 22, 'text-anchor': 'middle', class: 'tname', text: t.name }));
-    const cnt = svg('text', { x: t.x, y: PILL_Y + 50, 'text-anchor': 'middle', class: 'tcount', text: '0' });
-    const last = svg('text', { x: t.x, y: PILL_Y + 69, 'text-anchor': 'middle', class: 'tlast', text: '' });
+  // Kafka drawn as a conveyor belt with one bin per topic
+  const belt = svg('g');
+  belt.append(svg('rect', { x: 10, y: 236, width: 980, height: 124, class: 'belt' }));
+  belt.append(svg('line', { x1: 10, y1: 236, x2: 990, y2: 236, class: 'rail' }));
+  belt.append(svg('line', { x1: 10, y1: 360, x2: 990, y2: 360, class: 'rail' }));
+  for (let x = 24; x < 990; x += 32) belt.append(svg('circle', { cx: x, cy: 360, r: 4, class: 'roller' }));
+  for (const tp of TOPICS) {
+    const g = svg('g', { class: 'bin' });
+    g.append(svg('rect', { x: tp.x - 62, y: BIN_Y, width: 124, height: BIN_H, rx: 3, class: 'bin-box' }));
+    g.append(svg('rect', { x: tp.x - 62, y: BIN_Y, width: 124, height: 5, fill: tp.color }));
+    g.append(svg('text', { x: tp.x, y: BIN_Y + 24, 'text-anchor': 'middle', class: 'bin-name', text: tp.name }));
+    const cnt = svg('text', { x: tp.x, y: BIN_Y + 55, 'text-anchor': 'middle', class: 'bin-count', text: fmtNum(tp.count) });
+    const last = svg('text', { x: tp.x, y: BIN_Y + 75, 'text-anchor': 'middle', class: 'bin-last', text: tp.last });
     g.append(cnt, last);
-    band.append(g);
-    topicEls[t.name] = { g, cnt, last };
+    belt.append(g);
+    binEls[tp.name] = { g, cnt, last };
   }
-  band.append(svg('text', { x: 24, y: 360, class: 'link-label', text: 'RF=3 · min.insync.replicas=2 · acks=all' }));
-  band.append(svg('text', { x: 24, y: 377, class: 'link-label', text: 'outbox relay публикует, consumer group читает,' }));
-  band.append(svg('text', { x: 24, y: 394, class: 'link-label', text: 'offset коммитится после обработки' }));
+  belt.append(svg('text', { x: 12, y: 388, class: 'belt-title', text: t('d.kafka') }));
+  belt.append(svg('text', { x: 12, y: 407, class: 'belt-note', text: t('d.acks') }));
+  belt.append(svg('text', { x: 12, y: 424, class: 'belt-note', text: t('d.key') }));
   brokerEls = [0, 1, 2].map((i) => {
-    const x = 380 + i * 160;
-    const g = svg('g', { class: 'node' });
-    g.append(svg('rect', { x, y: 348, width: 145, height: 50, rx: 8 }));
-    g.append(svg('text', { x: x + 72, y: 369, 'text-anchor': 'middle', class: 'title', text: `kafka-${i + 1}` }));
-    const sub = svg('text', { x: x + 72, y: 387, 'text-anchor': 'middle', class: 'sub', text: '' });
+    const x = 560 + i * 146;
+    const g = svg('g', { class: 'broker' });
+    g.append(svg('rect', { x, y: 376, width: 134, height: 50, rx: 4, class: 'n-box' }));
+    g.append(svg('text', { x: x + 67, y: 397, 'text-anchor': 'middle', class: 'n-title', text: `kafka-${i + 1}` }));
+    const sub = svg('text', { x: x + 67, y: 415, 'text-anchor': 'middle', class: 'n-sub', text: '' });
     g.append(sub);
-    band.append(g);
+    belt.append(g);
     return { g, sub };
   });
-  topo.append(band);
+  diagram.append(belt);
 
-  // nodes
   for (const [id, n] of Object.entries(NODES)) {
-    const g = svg('g', { class: 'node' + (n.ext ? ' ext' : '') });
-    g.append(svg('rect', { x: n.x - n.w / 2, y: n.y, width: n.w, height: n.h, rx: 9 }));
-    const tY = n.h > 50 ? n.y + 30 : n.y + 20;
-    g.append(svg('text', { x: n.x, y: tY, 'text-anchor': 'middle', class: 'title', text: n.title }));
-    const sub = svg('text', { x: n.x, y: tY + 18, 'text-anchor': 'middle', class: 'sub', text: n.sub });
-    g.append(sub);
-    topo.append(g);
-    nodeEls[id] = { g, sub };
+    const g = svg('g', { class: 'n' + (n.ext ? ' n-ext' : '') });
+    g.append(svg('rect', { x: n.x - n.w / 2, y: n.y, width: n.w, height: n.h, rx: 4, class: 'n-box' }));
+    const ty = n.h > 60 ? n.y + 28 : n.y + 21;
+    g.append(svg('text', { x: n.x, y: ty, 'text-anchor': 'middle', class: 'n-title', text: t(n.title) }));
+    const sub = svg('text', { x: n.x, y: ty + 18, 'text-anchor': 'middle', class: 'n-sub', text: t(n.sub) });
+    const state = svg('text', { x: n.x, y: ty + 34, 'text-anchor': 'middle', class: 'n-state', text: '' });
+    g.append(sub, state);
+    diagram.append(g);
+    nodeEls[id] = { g, sub, state };
   }
-  dotLayer = svg('g');
-  topo.append(dotLayer);
+  parcelLayer = svg('g');
+  diagram.append(parcelLayer);
+  paintHealth();
+  paintBrokers();
+  paintLeader();
 }
 
-function off(t) { return (t.i - 3) * 7; }
-function route(from, to) { return [from, [from[0], from[1] + 22], [to[0], to[1] - 16], to]; }
-function routeD(from, to) { return 'M' + route(from, to).map((p) => p.join(',')).join(' L'); }
-
-let liveDots = 0;
-function animate(points, color, dur = 650) {
-  if (document.hidden || liveDots > 80) return Promise.resolve();
-  liveDots++;
+let liveParcels = 0;
+function move(points, color, dur = 650) {
+  if (document.hidden || liveParcels > 80 || matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
+  liveParcels++;
   return new Promise((resolve) => {
-    const c = svg('circle', { r: 5.5, fill: color, cx: points[0][0], cy: points[0][1] });
-    c.style.filter = `drop-shadow(0 0 5px ${color})`;
-    dotLayer.append(c);
+    const box = svg('rect', { width: 12, height: 12, rx: 2, fill: color, class: 'parcel' });
+    parcelLayer.append(box);
     const seg = [];
     let total = 0;
     for (let i = 1; i < points.length; i++) {
@@ -198,78 +202,81 @@ function animate(points, color, dur = 650) {
     }
     const t0 = performance.now();
     const frame = (now) => {
-      const t = Math.min(1, (now - t0) / dur);
-      const e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const k0 = Math.min(1, (now - t0) / dur);
+      const e = k0 < .5 ? 2 * k0 * k0 : 1 - Math.pow(-2 * k0 + 2, 2) / 2;
       let dist = e * total, i = 0;
       while (i < seg.length - 1 && dist > seg[i]) { dist -= seg[i]; i++; }
       const k = seg[i] ? dist / seg[i] : 0;
-      c.setAttribute('cx', points[i][0] + (points[i + 1][0] - points[i][0]) * k);
-      c.setAttribute('cy', points[i][1] + (points[i + 1][1] - points[i][1]) * k);
-      if (t < 1) requestAnimationFrame(frame);
-      else { c.remove(); liveDots--; resolve(); }
+      box.setAttribute('x', points[i][0] + (points[i + 1][0] - points[i][0]) * k - 6);
+      box.setAttribute('y', points[i][1] + (points[i + 1][1] - points[i][1]) * k - 6);
+      if (k0 < 1) requestAnimationFrame(frame);
+      else { box.remove(); liveParcels--; resolve(); }
     };
     requestAnimationFrame(frame);
   });
 }
 
-function flash(elm) {
-  elm.classList.add('flash');
-  clearTimeout(elm._t);
-  elm._t = setTimeout(() => elm.classList.remove('flash'), 450);
+function hit(g) {
+  if (!g) return;
+  g.classList.add('hit');
+  clearTimeout(g._t);
+  g._t = setTimeout(() => g.classList.remove('hit'), 500);
 }
 
 async function animateEvent(e) {
-  const t = TOPIC[e.topic];
-  if (!t) return;
-  const p = NODES[t.from];
-  flash(nodeEls[t.from].g);
-  await animate(route(bottom(p, off(t)), [t.x, PILL_Y]), t.color);
-  flash(topicEls[t.name].g);
-  await Promise.all(t.to.map(async (c) => {
-    await animate(route(bottom(NODES[c], off(t)), [t.x, PILL_Y]).reverse(), t.color);
-    flash(nodeEls[c].g);
-    if (c === 'channel-sync' && t.name === 'stock.changes') {
-      await animate([[870, 104], [870, 58]], '#e6edf3', 350);
-      flash(nodeEls.marketplace.g);
+  const tp = TOPIC[e.topic];
+  if (!tp) return;
+  hit(nodeEls[tp.from].g);
+  await move(route(bottom(NODES[tp.from], off(tp)), [tp.x, BIN_Y]), tp.color);
+  hit(binEls[tp.name].g);
+  await Promise.all(tp.to.map(async (c) => {
+    await move(route(bottom(NODES[c], off(tp)), [tp.x, BIN_Y]).reverse(), tp.color);
+    hit(nodeEls[c].g);
+    if (c === 'channel-sync' && tp.name === 'stock.changes') {
+      await move([[880, 112], [880, 64]], '#1b2430', 350);
+      hit(nodeEls.marketplace.g);
     }
   }));
 }
 
-const httpPaths = {
-  order: [[110, 58], [110, 104]],
-  grpc: [[190, 139], [250, 139]],
-  webhook: [[910, 58], [910, 104]],
-  syncToOrder: [[810, 160], [780, 192], [190, 192], [190, 160]],
+const HTTP_PATHS = {
+  rest: [[120, 64], [120, 112]],
+  grpc: [[195, 148], [260, 148]],
+  webhook: [[920, 64], [920, 112]],
+  syncToOrder: [[840, 184], [840, 204], [170, 204], [170, 184]],
 };
 async function animateHttp(kind) {
+  const ink = '#1b2430';
   if (kind === 'order') {
-    await animate(httpPaths.order, '#e6edf3', 380);
-    flash(nodeEls.order.g);
-    await animate(httpPaths.grpc, '#e6edf3', 300);
-    flash(nodeEls.inventory.g);
+    await move(HTTP_PATHS.rest, ink, 380);
+    hit(nodeEls.order.g);
   } else if (kind === 'kaspi') {
-    flash(nodeEls.marketplace.g);
-    await animate(httpPaths.webhook, '#e6edf3', 350);
-    flash(nodeEls['channel-sync'].g);
-    await animate(httpPaths.syncToOrder, '#e6edf3', 600);
-    flash(nodeEls.order.g);
-    await animate(httpPaths.grpc, '#e6edf3', 300);
-    flash(nodeEls.inventory.g);
-  }
+    hit(nodeEls.marketplace.g);
+    await move(HTTP_PATHS.webhook, ink, 350);
+    hit(nodeEls['channel-sync'].g);
+    await move(HTTP_PATHS.syncToOrder, ink, 600);
+    hit(nodeEls.order.g);
+  } else return;
+  await move(HTTP_PATHS.grpc, ink, 300);
+  hit(nodeEls.inventory.g);
 }
 
-/* =====================================================================
-   event log (Kafka events from SSE + HTTP calls made by this page)
-   ===================================================================== */
-const logEl = $('#log');
-const logFilter = $('#log-filter');
+/* ---------------------------------------------------------------- event feed */
+const feedEl = $('#feed');
+const feedFilter = $('#feed-filter');
 const entries = [];
 const seen = new Set();
 const watchers = new Set();
 let paused = false;
+let kafkaCount = 0;
 
-for (const t of TOPICS) logFilter.append(el('option', { value: t.name }, t.name));
-logFilter.append(el('option', { value: 'http' }, 'HTTP-вызовы со страницы'));
+function fillFilter() {
+  const cur = feedFilter.value;
+  put(feedFilter, el('option', { value: '' }, t('feed.all')),
+    TOPICS.map((x) => el('option', { value: x.name }, x.name)),
+    el('option', { value: 'http' }, t('feed.http')));
+  feedFilter.value = cur;
+}
 
 function summarize(e) {
   const p = e.payload || {};
@@ -277,92 +284,83 @@ function summarize(e) {
   const body = key && typeof p[key] === 'object' && !Array.isArray(p[key]) ? p[key] : p;
   const parts = [];
   for (const [k, v] of Object.entries(body)) {
-    if (k === 'meta') continue;
-    if (Array.isArray(v)) parts.push(k + '=' + v.map((x) => (x && x.sku ? `${x.sku}×${x.qty ?? 1}` : JSON.stringify(x))).join(','));
+    if (k === 'meta' || k === 'orderId') continue;
+    if (Array.isArray(v)) parts.push(k + ' ' + v.map((x) => (x && x.sku ? `${x.sku} ×${x.qty ?? 1}` : JSON.stringify(x))).join(', '));
     else if (v && typeof v === 'object') continue;
-    else parts.push(`${k}=${v}`);
+    else parts.push(`${k} ${v}`);
   }
-  return parts.join('  ');
+  return parts.join(', ');
 }
 
-// event-type header ("Envelope.oneof_field") -> name of the protobuf message
-const EVENT_NAMES = {
-  'OrderEvent.created': 'OrderCreated', 'OrderEvent.confirmed': 'OrderConfirmed', 'OrderEvent.cancelled': 'OrderCancelled',
-  'PaymentCommand.request': 'RequestPayment', 'PaymentCommand.refund': 'RequestRefund',
-  'PaymentEvent.succeeded': 'PaymentSucceeded', 'PaymentEvent.failed': 'PaymentFailed', 'PaymentEvent.refunded': 'PaymentRefunded',
-  'InventoryEvent.reserved': 'StockReserved', 'InventoryEvent.reservation_failed': 'StockReservationFailed',
-  'InventoryEvent.expired': 'ReservationExpired', 'InventoryEvent.commit_failed': 'StockCommitFailed',
-};
-function eventName(e) { return EVENT_NAMES[e.type] || e.type || e.topic; }
-function typeOf(e) {
-  const n = eventName(e);
-  return e.type && e.type.includes('.') ? `${n} · ${e.type.split('.')[0]}` : n;
-}
-
-function renderEntry(x, isNew) {
+function renderEntry(x, fresh) {
+  let row;
   if (x.kind === 'http') {
-    const color = x.status >= 500 || x.status === 0 ? 'var(--red)' : x.status >= 400 ? 'var(--amber)' : 'var(--green)';
-    const row = el('div', { class: 'ev http' + (isNew ? ' new' : '') },
-      el('div', { class: 'l1' },
-        el('span', { class: 't' }, clock(x.time)),
-        el('span', { class: 'ty' }, `${x.method} ${x.path}`),
-        el('span', { class: 'meta', style: `color:${color}` }, `${x.status || 'ERR'} · ${x.ms} ms`)),
-      el('div', { class: 'l2' }, `HTTP → ${x.svc}` + (x.note ? '  ' + x.note : '')),
+    const cls = x.status >= 500 || x.status === 0 ? 'code-bad' : x.status >= 400 ? 'code-warn' : 'code-ok';
+    row = el('div', { class: 'ev http' + (fresh ? ' fresh' : '') },
+      el('div', { class: 'ev-top' },
+        el('span', { class: 'ev-name' }, `${x.method} ${x.path}`),
+        el('span', { class: 'ev-time' }, clock(x.time))),
+      el('div', { class: 'ev-sub' }, el('span', { class: cls }, x.status || 'ERR'), `  ${x.svc}, ${x.ms} ms`),
       el('pre', { class: 'json', html: jsonHTML(x.data) }));
-    row.addEventListener('click', () => row.classList.toggle('open'));
-    return row;
+  } else {
+    const tp = TOPIC[x.topic] || { color: '#5b6875' };
+    const sum = summarize(x);
+    row = el('div', { class: 'ev' + (fresh ? ' fresh' : ''), style: `border-left-color:${tp.color}` },
+      el('div', { class: 'ev-top' },
+        el('span', { class: 'ev-name', style: `color:${tp.color}` }, eventName(x)),
+        el('span', { class: 'ev-time' }, clock(x.time))),
+      el('div', { class: 'ev-sub' }, `${x.topic}  p${x.partition}  key ${short(x.key, 12)}`),
+      sum ? el('div', { class: 'ev-sub' }, sum) : null,
+      el('pre', { class: 'json', html: jsonHTML({ topic: x.topic, partition: x.partition, offset: x.offset, key: x.key, eventType: x.type, bytesOnWire: x.bytes, payload: x.payload }) }));
   }
-  const t = TOPIC[x.topic] || { color: '#8b98a8' };
-  const row = el('div', { class: 'ev' + (isNew ? ' new' : ''), style: `border-left-color:${t.color}` },
-    el('div', { class: 'l1' },
-      el('span', { class: 't' }, clock(x.time)),
-      el('span', { class: 'ty', style: `color:${t.color}` }, typeOf(x)),
-      el('span', { class: 'meta' }, `${x.topic} p${x.partition}@${x.offset}`)),
-    el('div', { class: 'l2' }, `key=${short(x.key, 13)}  ${summarize(x)}`),
-    el('pre', { class: 'json', html: jsonHTML({ topic: x.topic, partition: x.partition, offset: x.offset, key: x.key, eventType: x.type, bytesOnWire: x.bytes, payload: x.payload }) }));
   row.addEventListener('click', () => row.classList.toggle('open'));
   return row;
 }
 
 function matches(x) {
-  const f = logFilter.value;
+  const f = feedFilter.value;
   if (!f) return true;
   return f === 'http' ? x.kind === 'http' : x.topic === f;
 }
 
+function feedCount() { $('#feed-count').textContent = t('feed.count', { n: fmtNum(kafkaCount) }); }
+
 function addEntry(x, live) {
   entries.push(x);
   if (entries.length > 600) entries.splice(0, entries.length - 600);
-  if (!paused && matches(x)) {
-    logEl.prepend(renderEntry(x, live));
-    while (logEl.childElementCount > 300) logEl.lastElementChild.remove();
-  }
-  $('#log-count').textContent = `${entries.filter((e) => e.kind === 'kafka').length} событий Kafka`;
+  if (x.kind === 'kafka') kafkaCount++;
+  feedCount();
+  if (paused || !matches(x)) return;
+  const empty = $('.empty', feedEl);
+  if (empty) empty.remove();
+  feedEl.prepend(renderEntry(x, live));
+  while (feedEl.childElementCount > 300) feedEl.lastElementChild.remove();
 }
 
-function renderLog() {
-  logEl.replaceChildren(...entries.filter(matches).slice(-300).reverse().map((x) => renderEntry(x, false)));
+function renderFeed() {
+  const list = entries.filter(matches).slice(-300).reverse();
+  if (!list.length) put(feedEl, el('div', { class: 'empty' }, t('feed.empty')));
+  else put(feedEl, list.map((x) => renderEntry(x, false)));
+  $('#feed-pause').textContent = t(paused ? 'feed.resume' : 'feed.pause');
+  feedCount();
 }
 
-logFilter.addEventListener('change', renderLog);
-$('#log-pause').addEventListener('click', (ev) => {
-  paused = !paused;
-  ev.target.textContent = paused ? 'Продолжить' : 'Пауза';
-  if (!paused) renderLog();
-});
-$('#log-clear').addEventListener('click', () => { entries.length = 0; renderLog(); });
+feedFilter.addEventListener('change', renderFeed);
+$('#feed-pause').addEventListener('click', () => { paused = !paused; renderFeed(); });
+$('#feed-clear').addEventListener('click', () => { entries.length = 0; kafkaCount = 0; renderFeed(); });
 
 function onKafka(e, live) {
   const k = `${e.topic}:${e.partition}:${e.offset}`;
   if (seen.has(k)) return;
   seen.add(k);
   const x = Object.assign({ kind: 'kafka' }, e);
-  const t = TOPIC[e.topic];
-  if (t) {
-    t.count++;
-    topicEls[t.name].cnt.textContent = t.count;
+  const tp = TOPIC[e.topic];
+  if (tp) {
+    tp.count++;
     const nm = eventName(e);
-    topicEls[t.name].last.textContent = nm.length > 20 ? nm.slice(0, 19) + '…' : nm;
+    tp.last = nm.length > 21 ? nm.slice(0, 20) + '.' : nm;
+    binEls[tp.name].cnt.textContent = fmtNum(tp.count);
+    binEls[tp.name].last.textContent = tp.last;
   }
   addEntry(x, live);
   if (live) {
@@ -373,17 +371,13 @@ function onKafka(e, live) {
 
 function connectEvents() {
   const es = new EventSource('/api/events');
-  es.addEventListener('history', (m) => {
-    for (const e of JSON.parse(m.data) || []) onKafka(e, false);
-  });
+  es.addEventListener('history', (m) => { for (const e of JSON.parse(m.data) || []) onKafka(e, false); });
   es.addEventListener('event', (m) => onKafka(JSON.parse(m.data), true));
 }
 
-/* =====================================================================
-   HTTP through the console proxy
-   ===================================================================== */
+/* ---------------------------------------------------------------- HTTP through the console proxy */
 async function api(method, url, opts = {}) {
-  const { body, headers = {}, quiet = false, note } = opts;
+  const { body, headers = {}, quiet = false } = opts;
   const t0 = performance.now();
   let status = 0, text = '', hdrs = new Headers();
   try {
@@ -402,77 +396,102 @@ async function api(method, url, opts = {}) {
   const ms = Math.round(performance.now() - t0);
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  const m = url.match(/^\/svc\/([^/]+)(\/[^?]*)?/);
-  const res = { status, ms, headers: hdrs, data, text, url, method, ok: status >= 200 && status < 300 };
+  const res = { status, ms, headers: hdrs, data, text, ok: status >= 200 && status < 300 };
   if (!quiet) {
-    addEntry({ kind: 'http', time: new Date(), method, path: m ? (m[2] || '/') + (url.includes('?') ? '?' + url.split('?')[1] : '') : url,
-      svc: m ? m[1] : 'console', status, ms, data, note }, true);
+    const m = url.match(/^\/svc\/([^/]+)(\/.*)?$/);
+    addEntry({ kind: 'http', time: new Date(), method, path: m ? m[2] || '/' : url, svc: m ? m[1] : 'console', status, ms, data }, true);
   }
   return res;
 }
 
-/* =====================================================================
-   health of services, Kafka brokers, leader
-   ===================================================================== */
-const health = {};
-async function pollHealth() {
-  const r = await api('GET', '/api/health', { quiet: true });
-  const box = $('#health');
-  box.replaceChildren(...SERVICES.map((s) => {
-    const h = r.data && r.data[s.id];
-    health[s.id] = !!(h && h.up);
-    return el('span', { class: 'pill', title: h ? `${h.ms} ms` : 'нет ответа' }, el('span', { class: 'dot ' + (h ? (h.up ? 'up' : 'down') : '') }), s.label);
-  }));
+/* ---------------------------------------------------------------- health, brokers, leader */
+let health = {};
+let kafkaState = null;
+let leaderState = [];
+
+function paintHealth() {
+  const up = SERVICES.filter((s) => health[s] && health[s].up).length;
+  put($('#lights'), SERVICES.map((s) => el('span', {
+    class: 'light ' + (health[s] ? (health[s].up ? 'up' : 'down') : ''),
+    title: s + (health[s] ? `, ${health[s].ms} ms` : ''),
+  })));
+  $('#health-text').textContent = Object.keys(health).length ? t('health', { n: up, t: SERVICES.length }) : '';
   for (const [id, n] of Object.entries(NODES)) {
-    if (!n.svc) continue;
-    const up = n.svc.every((s) => health[s]);
-    nodeEls[id].g.classList.toggle('up', up);
-    nodeEls[id].g.classList.toggle('down', !up);
+    if (!n.svc || !nodeEls[id]) continue;
+    const down = Object.keys(health).length && !n.svc.every((s) => health[s] && health[s].up);
+    nodeEls[id].g.classList.toggle('down', !!down);
+    nodeEls[id].state.textContent = down ? t('d.noAnswer') : '';
   }
 }
 
-let kafkaState = null;
+function paintBrokers() {
+  if (!kafkaState) return;
+  const parts = Object.values(kafkaState.topics || {}).flat();
+  (kafkaState.brokers || []).forEach((b, i) => {
+    if (!brokerEls[i]) return;
+    brokerEls[i].g.classList.toggle('down', !b.up);
+    brokerEls[i].sub.textContent = b.up ? t('d.leads', { n: parts.filter((p) => p.leader === b.id).length }) : t('d.stopped');
+  });
+}
+
+function paintLeader() {
+  const cur = leaderState.find((x) => x.ok && x.data.election && x.data.election.currentLeader);
+  if (nodeEls.inventory) nodeEls.inventory.sub.textContent = cur ? t('d.leader', { name: cur.data.election.currentLeader }) : t('d.inventorySub');
+}
+
+async function pollHealth() {
+  const r = await api('GET', '/api/health', { quiet: true });
+  if (r.ok) health = r.data || {};
+  paintHealth();
+}
+
 async function pollKafka() {
   const r = await api('GET', '/api/kafka', { quiet: true });
   if (!r.ok) return;
   kafkaState = r.data;
-  const parts = Object.values(r.data.topics || {}).flat();
-  (r.data.brokers || []).forEach((b, i) => {
-    if (!brokerEls[i]) return;
-    const led = parts.filter((p) => p.leader === b.id).length;
-    brokerEls[i].g.classList.toggle('up', b.up);
-    brokerEls[i].g.classList.toggle('down', !b.up);
-    brokerEls[i].sub.textContent = b.up ? `id ${b.id} · лидер ${led} партиций` : 'остановлен';
-  });
-  if (activeTab === 'cluster') renderKafka();
+  paintBrokers();
+  if (view === 'cluster') renderKafka();
 }
 
-let leaderState = [];
 async function pollLeader() {
   const rs = await Promise.all(['inventory-1', 'inventory-2'].map((s) => api('GET', `/svc/${s}/admin/leader`, { quiet: true })));
   leaderState = rs.map((r, i) => ({ svc: i ? 'inventory-2' : 'inventory-1', ok: r.ok, data: r.data }));
-  const cur = leaderState.find((x) => x.ok && x.data.election && x.data.election.currentLeader);
-  nodeEls.inventory.sub.textContent = cur ? `лидер: ${cur.data.election.currentLeader}` : 'PG 2 шарда';
-  if (activeTab === 'cluster') renderLeader();
+  paintLeader();
+  if (view === 'cluster') renderLeader();
 }
 
-/* =====================================================================
-   scenarios and the saga tracker
-   ===================================================================== */
-const scSku = $('#sc-sku');
+/* ---------------------------------------------------------------- scenarios */
+const skuSel = $('#f-sku');
+let products = [];
 let lastOrder = { id: '', lsn: '' };
+let result = { key: 'res.idle', vars: {}, cls: '' };
+
+function say(key, vars = {}, cls = '') {
+  result = { key, vars, cls };
+  paintResult();
+}
+function paintResult() {
+  const p = $('#result');
+  p.className = 'result' + (result.cls ? ' ' + result.cls : '');
+  p.textContent = t(result.key, result.vars);
+}
+
+function paintProducts() {
+  const cur = skuSel.value;
+  if (!products.length) {
+    put(skuSel, el('option', { value: 'IPHONE-15' }, `IPHONE-15, ${t('try.seed')}`));
+    return;
+  }
+  put(skuSel, products.map((p) => el('option', { value: p.sku },
+    `${p.sku}, ${t('try.pcs', { n: p.stock ? p.stock.available : '?' })}, ${fmtNum(p.priceKzt || 0)} ₸`)));
+  if (cur && products.some((p) => p.sku === cur)) skuSel.value = cur;
+}
 
 async function loadProducts() {
   const r = await api('GET', '/svc/inventory-1/products?limit=200', { quiet: true });
-  const items = (r.data && r.data.items) || [];
-  const cur = scSku.value;
-  scSku.replaceChildren(...items.map((p) => el('option', { value: p.sku },
-    `${p.sku} · ${p.stock ? p.stock.available : '?'} шт · ${(p.priceKzt || 0).toLocaleString('ru-RU')} ₸`)));
-  if (cur) scSku.value = cur;
-  if (!items.length) scSku.append(el('option', { value: 'IPHONE-15' }, 'IPHONE-15 (запустите seed.ps1)'));
+  products = (r.data && r.data.items) || [];
+  paintProducts();
 }
-
-function note(html) { $('#sc-note').innerHTML = html; }
 
 async function stockOf(sku) {
   const [inv, cat, kaspi] = await Promise.all([
@@ -484,81 +503,115 @@ async function stockOf(sku) {
   const c = cat.ok && cat.data.stock ? cat.data.stock : null;
   const k = kaspi.ok && kaspi.data.offers ? kaspi.data.offers[sku] : null;
   return {
-    inv: s ? { available: s.available, reserved: s.reserved, sold: s.sold, version: s.version, shard: inv.data.shard } : null,
+    inv: s ? { available: s.available, reserved: s.reserved, sold: s.sold, version: s.version } : null,
     cat: c ? { available: c.available, version: c.version } : null,
     kaspi: k ? { available: k.available, version: k.version } : null,
   };
 }
 
-const SAGA = ['PENDING', 'STOCK_RESERVED', 'CONFIRMED'];
-const tracker = { id: null, gen: 0 };
+/* journey: state of the last scenario, redrawn on every change and on language switch */
+let J = null;
+let jGen = 0;
 
-async function track(orderId, sku, before, title) {
-  const gen = ++tracker.gen;
-  tracker.id = orderId;
-  const box = $('#tracker');
-  const related = [];
-  const watcher = (x) => { if (x.key === orderId) { related.push(x); draw(); } };
-  watchers.add(watcher);
-  let order = null, hist = [], after = null;
+function stockTable(sku, before, after) {
+  const cols = ['available', 'reserved', 'sold', 'version'];
+  const row = (key, s, ref) => el('tr', {}, el('td', {}, t(key)),
+    cols.map((k) => {
+      const v = s && s[k] !== undefined ? s[k] : '';
+      const behind = ref && k === 'available' && v !== '' && v !== ref.available;
+      return el('td', { class: 'n' + (behind ? ' behind' : '') }, v);
+    }));
+  return [
+    el('h3', {}, t('j.stock', { sku })),
+    el('table', {},
+      el('tr', {}, el('th', {}, ''), cols.map((c) => el('th', { class: 'n' }, c))),
+      row('j.before', before && before.inv),
+      row('j.now', after && after.inv),
+      row('j.catalog', after && after.cat, after && after.inv),
+      row('j.kaspiRow', after && after.kaspi, after && after.inv)),
+    el('p', { class: 'small muted' }, t('j.stockNote')),
+  ];
+}
 
-  function draw() {
-    if (gen !== tracker.gen) return;
-    const st = order ? order.status : 'PENDING';
-    const failed = st === 'CANCELLED';
-    const reached = failed ? hist.map((h) => h.to) : SAGA.slice(0, SAGA.indexOf(st) + 1);
-    const steps = [];
-    SAGA.forEach((s, i) => {
-      if (failed && s === 'CONFIRMED') return;
-      if (i) steps.push(el('span', { class: 'arrow' }, '→'));
-      const done = reached.includes(s) || (s === 'PENDING');
-      steps.push(el('span', { class: 'step ' + (s === st ? 'current' : done ? 'done' : '') }, s));
-    });
-    if (failed) {
-      steps.push(el('span', { class: 'arrow' }, '→'));
-      steps.push(el('span', { class: 'step fail' }, `CANCELLED${order.cancelReason ? ' · ' + order.cancelReason : ''}${order.refundStatus ? ' · refund ' + order.refundStatus : ''}`));
-    }
-    const created = order ? new Date(order.createdAt).getTime() : 0;
-    const histTable = el('table', {},
-      el('tr', {}, el('th', {}, 'переход'), el('th', {}, 'причина (событие)'), el('th', { class: 'num' }, 'с момента создания')),
-      hist.map((h) => el('tr', {},
-        el('td', { class: 'mono' }, `${h.from || '∅'} → ${h.to}`),
-        el('td', {}, h.cause),
-        el('td', { class: 'num mono' }, created ? `+${Math.max(0, new Date(h.at).getTime() - created)} ms` : ''))));
-    const chips = related.map((x) => el('span', { class: 'chip', style: `border-color:${(TOPIC[x.topic] || {}).color};color:${(TOPIC[x.topic] || {}).color}` }, typeOf(x).split(' · ')[0]));
-    const stockRow = (label, s) => el('tr', {}, el('td', {}, label),
-      ...['available', 'reserved', 'sold', 'version'].map((k) => el('td', { class: 'num mono' }, s && s[k] !== undefined ? s[k] : '·')));
-    const stockTable = el('table', {},
-      el('tr', {}, el('th', {}, sku), el('th', { class: 'num' }, 'available'), el('th', { class: 'num' }, 'reserved'), el('th', { class: 'num' }, 'sold'), el('th', { class: 'num' }, 'version')),
-      stockRow('inventory до', before && before.inv),
-      stockRow('inventory после', after && after.inv),
-      stockRow('catalog (MongoDB)', after && after.cat),
-      stockRow('Kaspi (маркетплейс)', after && after.kaspi));
-    box.replaceChildren(...[
-      el('h2', {}, title || 'Сага заказа', el('span', { class: 'right hint mono' }, orderId)),
-      el('div', { class: 'saga' }, steps),
-      related.length ? el('div', { class: 'section' }, el('h3', {}, 'События Kafka с key = orderId'), el('div', {}, chips)) : null,
-      hist.length ? el('div', { class: 'section' }, el('h3', {}, 'order_history'), histTable) : null,
-      el('div', { class: 'section' }, el('h3', {}, 'Остаток: источник правды и его копии (eventual consistency)'), stockTable),
-    ].filter(Boolean));
+function drawJourney() {
+  const box = $('#journey');
+  if (!J) {
+    put(box, el('h2', {}, t('j.empty')), el('p', { class: 'lede' }, t('j.emptyText')));
+    return;
+  }
+  if (J.kind === 'flash') {
+    const r = (k, v, vars) => el('tr', {}, el('td', {}, t(k, vars)), el('td', { class: 'n' }, v));
+    put(box,
+      el('h2', {}, t('f.title', { sku: J.sku })),
+      el('table', {},
+        r('f.before', J.before.inv ? J.before.inv.available : '?'),
+        r('f.sent', 30),
+        r('f.accepted', J.accepted),
+        r('f.rejected', J.rejected),
+        el('tr', { class: 'total' }, el('td', {}, t('f.confirmed')), el('td', { class: 'n' }, J.st.CONFIRMED || 0)),
+        r('f.cancelled', J.st.CANCELLED || 0),
+        Object.entries(J.reasons).map(([k, v]) => r('f.reason', v, { r: k })),
+        r('f.left', J.after.inv ? J.after.inv.available : '?'),
+        r('f.check', t(J.invariantsOk ? 'f.ok' : 'f.broken'))),
+      el('p', { class: 'small muted' }, t('f.note')));
+    return;
   }
 
-  draw();
+  const o = J.order;
+  const st = o ? o.status : 'PENDING';
+  const at = {};
+  const created = o ? new Date(o.createdAt).getTime() : 0;
+  for (const h of J.hist) at[h.to] = created ? Math.max(0, new Date(h.at).getTime() - created) : 0;
+  const order = ['PENDING', 'STOCK_RESERVED', st === 'CANCELLED' ? 'CANCELLED' : 'CONFIRMED'];
+  const stops = order.map((s, i) => {
+    const reached = at[s] !== undefined || s === st;
+    const cls = s === 'CANCELLED' ? 'fail' : reached ? (s === st && s !== 'CONFIRMED' ? 'now' : 'done') : '';
+    let sub = reached ? (at[s] !== undefined ? `+${at[s]} ms` : '') : t('s.wait');
+    if (s === 'CANCELLED') sub = [o.cancelReason, o.refundStatus && 'refund ' + o.refundStatus].filter(Boolean).join(', ');
+    else if (reached) sub = [t(`s.${s}.sub`), sub].filter(Boolean).join(', ');
+    return el('div', { class: 'stop ' + cls }, el('span', { class: 'num' }, i + 1), el('b', {}, t('s.' + s), ' ', el('code', { class: 'st' }, s)), el('span', {}, sub));
+  });
+
+  const chips = J.related.map((x) => {
+    const c = (TOPIC[x.topic] || {}).color;
+    return el('span', { class: 'chip', style: `border-color:${c};color:${c}` }, eventName(x));
+  });
+  const hist = J.hist.map((h) => el('tr', {},
+    el('td', { class: 'mono' }, `${h.from || 'new'} > ${h.to}`),
+    el('td', {}, h.cause),
+    el('td', { class: 'n' }, created ? `+${Math.max(0, new Date(h.at).getTime() - created)} ms` : '')));
+
+  put(box,
+    el('h2', {}, t(J.title, { id: short(J.id) })),
+    el('div', { class: 'journey' }, stops),
+    chips.length ? [el('h3', {}, t('j.events')), el('div', { class: 'chips' }, chips)] : null,
+    hist.length ? [el('h3', {}, t('j.history')), el('table', {},
+      el('tr', {}, el('th', {}, t('j.change')), el('th', {}, t('j.cause')), el('th', { class: 'n' }, t('j.after'))), hist)] : null,
+    stockTable(J.sku, J.before, J.after));
+}
+
+async function track(orderId, sku, before, title) {
+  const gen = ++jGen;
+  J = { kind: 'order', id: orderId, sku, before, after: null, order: null, hist: [], related: [], title };
+  const me = J;
+  const watcher = (x) => { if (x.key === orderId) { me.related.push(x); if (gen === jGen) drawJourney(); } };
+  watchers.add(watcher);
+  drawJourney();
   const t0 = Date.now();
-  while (gen === tracker.gen && Date.now() - t0 < 60000) {
+  while (gen === jGen && Date.now() - t0 < 60000) {
     const [o, h] = await Promise.all([
       api('GET', `/svc/order/orders/${orderId}?consistency=strong`, { quiet: true }),
       api('GET', `/svc/order/orders/${orderId}/history`, { quiet: true }),
     ]);
-    if (o.ok) order = o.data.order;
-    if (h.ok) hist = h.data.history || [];
-    draw();
-    if (order && (order.status === 'CONFIRMED' || order.status === 'CANCELLED')) break;
+    if (o.ok) me.order = o.data.order;
+    if (h.ok) me.hist = h.data.history || [];
+    if (gen === jGen) drawJourney();
+    if (me.order && (me.order.status === 'CONFIRMED' || me.order.status === 'CANCELLED')) break;
     await sleep(350);
   }
-  for (let i = 0; i < 6 && gen === tracker.gen; i++) {
-    after = await stockOf(sku);
-    draw();
+  for (let i = 0; i < 6 && gen === jGen; i++) {
+    me.after = await stockOf(sku);
+    if (gen === jGen) drawJourney();
     await sleep(700);
   }
   watchers.delete(watcher);
@@ -567,13 +620,17 @@ async function track(orderId, sku, before, title) {
 
 function orderBody() {
   return {
-    channel: $('#sc-channel').value,
-    customer: $('#sc-customer').value || 'aidar',
-    items: [{ sku: scSku.value, qty: Math.max(1, +$('#sc-qty').value || 1) }],
+    channel: $('#f-channel').value,
+    customer: $('#f-customer').value || 'aidar',
+    items: [{ sku: skuSel.value, qty: Math.max(1, +$('#f-qty').value || 1) }],
   };
 }
 
-async function placeOrder(title) {
+function failMsg(r) {
+  return { status: r.status || 'ERR', msg: (r.data && r.data.error) || r.text || '' };
+}
+
+async function placeOrder(title, quietResult) {
   const body = orderBody();
   const sku = body.items[0].sku;
   const before = await stockOf(sku);
@@ -581,10 +638,10 @@ async function placeOrder(title) {
   const r = await api('POST', '/svc/order/orders', { body, headers: { 'Idempotency-Key': 'web-' + rid() } });
   if (r.status === 201) {
     lastOrder = { id: r.data.order.id, lsn: r.data.writeLsn };
-    note(`Заказ <b class="mono">${short(lastOrder.id)}</b> создан со статусом PENDING за ${r.ms} ms. Дальше его ведёт сага через Kafka, смотрите схему.`);
+    if (!quietResult) say('res.created', { id: short(lastOrder.id), ms: r.ms }, 'ok');
     await track(lastOrder.id, sku, before, title);
   } else {
-    note(`Ответ ${r.status}: <span class="mono">${esc((r.data && r.data.error) || r.text)}</span>`);
+    say('res.error', failMsg(r), 'bad');
   }
   return r;
 }
@@ -592,45 +649,49 @@ async function placeOrder(title) {
 function busy(btn, fn) {
   return async () => {
     btn.disabled = true;
-    try { await fn(); } catch (err) { note(esc(String(err))); } finally { btn.disabled = false; }
+    try { await fn(); } catch (err) { say('res.error', { status: 'JS', msg: String(err) }, 'bad'); } finally { btn.disabled = false; }
   };
 }
+
+let kaspiDown = false;
+function paintOutage() { $('#a-outage').textContent = t(kaspiDown ? 'act.outageOff' : 'act.outageOn'); }
 
 function bindScenarios() {
   const b = (id, fn) => { const btn = $(id); btn.addEventListener('click', busy(btn, fn)); };
 
-  b('#sc-order', () => placeOrder('Сага заказа'));
+  b('#a-order', () => placeOrder('j.order'));
 
-  b('#sc-payfail', async () => {
+  b('#a-payfail', async () => {
     const prev = await api('GET', '/svc/payment/admin/chaos', { quiet: true });
-    await api('POST', '/svc/payment/admin/chaos', { body: { failRate: 1, delayMs: 0 }, note: 'все платежи будут отклонены' });
+    await api('POST', '/svc/payment/admin/chaos', { body: { failRate: 1, delayMs: 0 } });
+    let r;
     try {
-      await placeOrder('Компенсация: платёж отклонён');
+      r = await placeOrder('j.payfail', true);
     } finally {
-      await api('POST', '/svc/payment/admin/chaos', { body: prev.ok ? prev.data : { failRate: 0, delayMs: 0 }, note: 'настройки платежей восстановлены' });
+      await api('POST', '/svc/payment/admin/chaos', { body: prev.ok ? prev.data : { failRate: 0, delayMs: 0 } });
     }
-    note('Платёж отклонён, сага выполнила компенсацию: OrderCancelled, inventory снял бронь, reserved вернулся к прежнему значению.');
+    if (r && r.status === 201) say('res.payfail', {}, 'ok');
   });
 
-  b('#sc-kaspi', async () => {
-    const sku = scSku.value;
+  b('#a-kaspi', async () => {
+    const sku = skuSel.value;
     const before = await stockOf(sku);
     animateHttp('kaspi');
     const r = await api('POST', '/svc/marketplace/simulate/kaspi-order', {
       body: { customer: 'kaspi-' + rid().slice(0, 4), items: [{ sku, qty: 1 }], duplicates: 5 },
     });
-    if (!r.ok) { note(`Ответ ${r.status}`); return; }
-    const ids = [...new Set((r.data.responses || []).map((x) => x.orderId).filter(Boolean))];
-    const replayed = (r.data.responses || []).filter((x) => x.replayed).length;
-    note(`Kaspi прислал один заказ ${r.data.webhooksSent} раз: создан <b>${ids.length}</b> заказ, ${replayed} ответов помечены Idempotent-Replayed. Ключ: <span class="mono">kaspi-${esc(r.data.orderCode)}</span>.`);
-    if (ids[0]) { lastOrder = { id: ids[0], lsn: '' }; await track(ids[0], sku, before, 'Kaspi: 5 дублей вебхука, 1 заказ'); }
+    if (!r.ok) { say('res.error', failMsg(r), 'bad'); return; }
+    const resp = r.data.responses || [];
+    const ids = [...new Set(resp.map((x) => x.orderId).filter(Boolean))];
+    say('res.kaspi', { sent: r.data.webhooksSent, n: ids.length, rep: resp.filter((x) => x.replayed).length }, ids.length === 1 ? 'ok' : 'bad');
+    if (ids[0]) { lastOrder = { id: ids[0], lsn: '' }; await track(ids[0], sku, before, 'j.kaspi'); }
   });
 
-  b('#sc-flash', async () => {
-    const sku = scSku.value;
+  b('#a-flash', async () => {
+    const sku = skuSel.value;
     const before = await stockOf(sku);
-    note(`Отправляю 30 заказов на ${esc(sku)} одновременно...`);
-    // every buyer is a different customer with their own wallet
+    say('res.flashRun');
+    // every buyer is a separate customer with their own wallet
     const res = await Promise.all(Array.from({ length: 30 }, (_, i) =>
       api('POST', '/svc/order/orders', {
         body: { channel: 'SITE', customer: `buyer-${rid().slice(0, 5)}-${i}`, items: [{ sku, qty: 1 }] },
@@ -638,7 +699,7 @@ function bindScenarios() {
       })));
     const ids = res.filter((r) => r.status === 201).map((r) => r.data.order.id);
     const rejected = res.filter((r) => r.status === 409).length;
-    note(`API приняло ${ids.length}, отклонило сразу ${rejected} (409). Жду окончания саг...`);
+    say('res.flashWait', { acc: ids.length, rej: rejected });
     let st = {}, reasons = {};
     for (let i = 0; i < 30; i++) {
       await sleep(700);
@@ -655,55 +716,45 @@ function bindScenarios() {
     }
     const after = await stockOf(sku);
     const audit = await api('GET', `/svc/inventory-1/pos/audit/${encodeURIComponent(sku)}`, { quiet: true });
-    tracker.gen++;
-    const ok = audit.ok && audit.data.invariantsOk;
-    const row = (k, v) => el('tr', {}, el('td', {}, k), el('td', { class: 'num mono' }, v));
-    put($('#tracker'),
-      el('h2', {}, `Распродажа: 30 покупателей на ${sku}`),
-      el('table', {},
-        row('было в наличии', before.inv ? before.inv.available : '?'),
-        row('запросов отправлено', 30),
-        row('принято API (201)', ids.length),
-        row('отклонено сразу (409, предпроверка по gRPC)', rejected),
-        row('подтверждено (CONFIRMED)', st.CONFIRMED || 0),
-        row('отменено сагой (CANCELLED)', st.CANCELLED || 0),
-        ...Object.entries(reasons).map(([r, n]) => row('  причина: ' + r, n)),
-        row('осталось в наличии', after.inv ? after.inv.available : '?'),
-        row('инварианты остатка', ok ? 'ok' : 'НАРУШЕНЫ')),
-      el('div', { class: 'hint', style: 'margin-top:8px' },
-        'Предпроверка в order оптимистичная и может пропустить лишние заказы. Решает атомарный UPDATE ... WHERE available >= qty в inventory: подтверждённых никогда не больше, чем было на складе, остальные заказы сага отменяет с OUT_OF_STOCK.'));
-    note(`Распродажа завершена: подтверждено ${st.CONFIRMED || 0} из ${ids.length} принятых, перепродажи нет.`);
+    jGen++;
+    J = { kind: 'flash', sku, before, after, accepted: ids.length, rejected, st, reasons, invariantsOk: audit.ok && audit.data.invariantsOk };
+    drawJourney();
+    say('res.flash', { ok: st.CONFIRMED || 0, stock: before.inv ? before.inv.available : '?' }, J.invariantsOk ? 'ok' : 'bad');
     loadProducts();
   });
 
-  b('#sc-restock', async () => {
-    const r = await api('POST', `/svc/inventory-1/products/${encodeURIComponent(scSku.value)}/restock`, { body: { qty: 10 } });
-    note(r.ok ? 'Склад пополнен. StockChanged ушёл в Kafka: catalog и Kaspi обновятся через несколько миллисекунд.' : `Ответ ${r.status}`);
+  b('#a-restock', async () => {
+    const r = await api('POST', `/svc/inventory-1/products/${encodeURIComponent(skuSel.value)}/restock`, { body: { qty: 10 } });
+    if (r.ok) say('res.restock', {}, 'ok'); else say('res.error', failMsg(r), 'bad');
     loadProducts();
   });
 
-  const outBtn = $('#sc-outage');
-  outBtn.addEventListener('click', busy(outBtn, async () => {
+  b('#a-outage', async () => {
     const cur = await api('GET', '/svc/marketplace/channels/kaspi/offers', { quiet: true });
     const down = !(cur.ok && cur.data.down);
     await api('POST', '/svc/marketplace/admin/outage', { body: { channel: 'kaspi', down } });
-    outBtn.textContent = down ? 'Kaspi: выключить сбой' : 'Kaspi: включить сбой';
-    note(down
-      ? 'Kaspi отвечает 503. Пополните склад или сделайте заказы: channel-sync повторит каждое обновление 3 раза с backoff и jitter, затем отправит его в stock.sync.dlq. После 5 недоставленных обновлений подряд breaker перейдёт в OPEN и следующие сразу пойдут в DLQ.'
-      : 'Kaspi снова доступен. Breaker перейдёт в HALF_OPEN, затем CLOSED. Нажмите «Переотправить DLQ», чтобы доставить пропущенное.');
-  }));
+    kaspiDown = down;
+    paintOutage();
+    say(down ? 'res.outageOn' : 'res.outageOff', {}, down ? 'bad' : 'ok');
+  });
 
-  b('#sc-dlq', async () => {
+  b('#a-dlq', async () => {
     const r = await api('POST', '/svc/channel-sync/admin/dlq/replay');
-    if (r.ok) note(`DLQ: прочитано ${r.data.read}, доставлено ${r.data.delivered}, снова в DLQ ${r.data.deadAgain}.`);
+    if (r.ok) say('res.dlq', { read: r.data.read, ok: r.data.delivered, bad: r.data.deadAgain }, r.data.deadAgain ? 'bad' : 'ok');
+    else say('res.error', failMsg(r), 'bad');
   });
 }
 
-/* =====================================================================
-   API explorer (OpenAPI 3)
-   ===================================================================== */
+async function syncOutage() {
+  const cur = await api('GET', '/svc/marketplace/channels/kaspi/offers', { quiet: true });
+  kaspiDown = !!(cur.ok && cur.data.down);
+  paintOutage();
+}
+
+/* ---------------------------------------------------------------- API reference (OpenAPI 3) */
 let spec = null;
 const ops = [];
+let curOp = null;
 
 async function loadSpec() {
   const r = await api('GET', '/openapi.json', { quiet: true });
@@ -715,48 +766,43 @@ async function loadSpec() {
     }
   }
   renderOpList();
-  const first = ops.find((o) => o.path === '/orders' && o.method === 'post');
-  if (first) showOp(first);
+  showOp(ops.find((o) => o.path === '/orders' && o.method === 'post') || ops[0]);
 }
 
 function renderOpList() {
-  const q = $('#api-filter').value.trim().toLowerCase();
-  const list = $('#api-list');
+  if (!spec) return;
+  const q = $('#ep-search').value.trim().toLowerCase();
+  const list = $('#ep-list');
   list.replaceChildren();
   for (const tag of spec.tags) {
     const mine = ops.filter((o) => o.op.tags[0] === tag.name &&
-      (!q || (o.path + ' ' + o.op.summary + ' ' + o.method + ' ' + tag.name).toLowerCase().includes(q)));
+      (!q || `${o.method} ${o.path} ${o.op.summary} ${loc(o.op, 'summary')} ${tag.name}`.toLowerCase().includes(q)));
     if (!mine.length) continue;
-    list.append(el('div', { class: 'tag-title', title: tag.description }, tag.name));
+    list.append(el('div', { class: 'svc-name' }, tag.name, el('small', {}, loc(tag, 'description'))));
     for (const o of mine) {
-      const item = el('div', { class: 'op-item', title: o.op.summary, onclick: () => showOp(o) },
-        el('span', { class: 'm ' + o.method }, o.method.toUpperCase()),
+      o.btn = el('button', { class: 'ep', title: loc(o.op, 'summary'), 'aria-current': String(o === curOp), onclick: () => showOp(o) },
+        el('span', { class: 'verb ' + o.method }, o.method.toUpperCase()),
         el('span', { class: 'path' }, o.path));
-      o.itemEl = item;
-      list.append(item);
+      list.append(o.btn);
     }
   }
 }
-$('#api-filter').addEventListener('input', renderOpList);
+$('#ep-search').addEventListener('input', renderOpList);
 
-function deref(s) {
-  if (s && s.$ref) return spec.components.schemas[s.$ref.split('/').pop()];
-  return s;
-}
+const deref = (s) => (s && s.$ref ? spec.components.schemas[s.$ref.split('/').pop()] : s);
 
 function schemaView(s, depth = 0) {
   s = deref(s);
   if (!s) return el('span', {});
-  if (s.type === 'array') return el('span', {}, el('span', { class: 'type' }, 'array of '), schemaView(s.items, depth));
+  if (s.type === 'array') return el('span', {}, el('span', { class: 'ty' }, 'array of '), schemaView(s.items, depth));
   if (s.type !== 'object' || !s.properties) {
-    return el('span', {}, el('span', { class: 'type' }, s.type || 'any'), s.enum ? el('span', { class: 'enum' }, ' ' + s.enum.join(' | ')) : null);
+    return el('span', {}, el('span', { class: 'ty' }, s.type || 'any'), s.enum ? ' ' + s.enum.join(' | ') : null);
   }
   const req = new Set(s.required || []);
-  return el('div', { style: depth ? 'margin-left:16px' : '' }, Object.entries(s.properties).map(([k, v]) => {
+  return el('div', { style: depth ? 'margin-left:18px' : '' }, Object.entries(s.properties).map(([k, v]) => {
     const d = deref(v);
-    const nested = d && (d.type === 'object' && d.properties) && depth < 2;
-    return el('div', { class: 'prop' }, `${k}${req.has(k) ? '*' : ''}: `,
-      nested ? el('span', {}, '{', schemaView(d, depth + 1), '}') : schemaView(v, depth + 1));
+    const nested = d && d.type === 'object' && d.properties && depth < 2;
+    return el('div', {}, `${k}${req.has(k) ? '*' : ''}: `, nested ? el('span', {}, '{', schemaView(d, depth + 1), '}') : schemaView(v, depth + 1));
   }));
 }
 
@@ -768,57 +814,55 @@ function directFor(o, proxy) {
 }
 
 function showOp(o) {
-  for (const x of ops) if (x.itemEl) x.itemEl.classList.toggle('active', x === o);
-  const box = $('#api-op');
+  if (!o) return;
+  curOp = o;
+  for (const x of ops) if (x.btn) x.btn.setAttribute('aria-current', String(x === o));
+  const box = $('#ep-detail');
   const op = o.op;
-  const params = op.parameters || [];
-  const inputs = {};
+  const inputs = [];
   const proxies = o.servers.filter((s) => !s.url.startsWith('http'));
-  const serverSel = el('select', {}, proxies.map((s) => el('option', { value: s.url }, `${s.description}${s.url ? ' (' + s.url + ')' : ''}`)));
+  const serverSel = el('select', {}, proxies.map((s) => el('option', { value: s.url }, loc(s, 'description') + (s.url ? `  ${s.url}` : ''))));
 
-  const paramRows = params.map((p) => {
-    let input;
+  const rows = (op.parameters || []).map((p) => {
     let val = p.example !== undefined ? String(p.example) : '';
     if (p.name === 'id' || p.name === 'orderId') val = lastOrder.id || val;
     if (p.name === 'minLsn') val = lastOrder.lsn || '';
     if (p.name === 'Idempotency-Key') val = 'web-' + rid();
-    if (p.schema && p.schema.enum) {
-      input = el('select', {}, p.required ? null : el('option', { value: '' }, ''), p.schema.enum.map((v) => el('option', { value: v, selected: String(v) === val }, v)));
-    } else {
-      input = el('input', { type: 'text', value: val, placeholder: p.schema && p.schema.type === 'integer' ? 'число' : '' });
-    }
-    inputs[p.in + ':' + p.name] = { p, input };
+    const input = p.schema && p.schema.enum
+      ? el('select', {}, p.required ? null : el('option', { value: '' }, ''), p.schema.enum.map((v) => el('option', { value: v, selected: String(v) === val }, v)))
+      : el('input', { type: 'text', value: val, placeholder: p.schema && p.schema.type === 'integer' ? t('api.number') : '' });
+    inputs.push({ p, input });
     return [
-      el('div', { class: 'pname' }, p.name, p.required ? el('span', { class: 'req' }, '*') : null, el('small', {}, p.in)),
+      el('label', {}, p.name, p.required ? el('span', { class: 'req' }, ' *') : null, el('small', {}, p.in)),
       input,
-      p.description ? el('div', { class: 'pdesc' }, p.description) : null,
+      el('div', { class: 'hint' }, loc(p, 'description')),
     ];
   });
 
   let bodyArea = null;
-  if (op.requestBody) {
-    const c = op.requestBody.content['application/json'];
-    bodyArea = el('textarea', { class: 'body', spellcheck: 'false' });
-    bodyArea.value = JSON.stringify(c.example || {}, null, 2);
+  const json = op.requestBody && op.requestBody.content['application/json'];
+  if (json) {
+    bodyArea = el('textarea', { class: 'body', spellcheck: 'false', 'aria-label': t('api.body') });
+    bodyArea.value = JSON.stringify(json.example || {}, null, 2);
   }
 
-  const out = el('div', { class: 'section' });
-  const curlPre = el('pre', { class: 'json curl' });
+  const out = el('div', {});
+  const curlPre = el('pre', { class: 'json' });
   const isSSE = o.path === '/api/events';
-  const sendBtn = el('button', { class: 'btn primary', disabled: isSSE }, isSSE ? 'Поток открыт на вкладке «Поток»' : 'Отправить');
+  const sendBtn = el('button', { class: 'btn go', disabled: isSSE }, t('api.send'));
 
   function build() {
     let path = o.path;
     const q = new URLSearchParams();
     const headers = {};
-    for (const { p, input } of Object.values(inputs)) {
+    for (const { p, input } of inputs) {
       const v = input.value.trim();
       if (p.in === 'path') path = path.replace(`{${p.name}}`, encodeURIComponent(v));
       else if (v === '') continue;
       else if (p.in === 'query') q.set(p.name, v);
       else if (p.in === 'header') headers[p.name] = v;
     }
-    const qs = q.toString() ? '?' + q.toString() : '';
+    const qs = q.toString() ? '?' + q : '';
     return { url: serverSel.value + path + qs, direct: directFor(o, serverSel.value) + path + qs, headers };
   }
 
@@ -839,17 +883,17 @@ function showOp(o) {
     let body;
     if (bodyArea) {
       try { body = JSON.stringify(JSON.parse(bodyArea.value)); } catch (err) {
-        out.replaceChildren(el('div', { class: 'badge bad' }, 'Тело запроса не является валидным JSON: ' + err.message));
+        put(out, el('p', { class: 'result bad' }, t('api.badJson', { msg: err.message })));
         return;
       }
     }
     sendBtn.disabled = true;
     const sentAt = Date.now() - 50;
-    const after = [];
-    const evBox = el('div', { class: 'after-events' });
+    let n = 0;
+    const evBox = el('div', {});
     const watcher = (x) => {
       if (new Date(x.time).getTime() < sentAt) return;
-      after.push(x);
+      n++;
       evBox.prepend(renderEntry(x, true));
     };
     watchers.add(watcher);
@@ -857,97 +901,101 @@ function showOp(o) {
     const r = await api(o.method.toUpperCase(), url, { body, headers });
     sendBtn.disabled = false;
     if (o.path === '/orders' && r.status === 201) lastOrder = { id: r.data.order.id, lsn: r.data.writeLsn };
-    if (o.path === '/orders' && r.status === 200 && r.data && r.data.id) lastOrder = { id: r.data.id, lsn: '' };
-    const interesting = ['x-write-lsn', 'x-served-by', 'idempotent-replayed', 'location', 'content-type'];
-    const hdrs = interesting.filter((h) => r.headers.get(h)).map((h) => el('div', {}, el('b', {}, h), ': ', r.headers.get(h)));
-    const cls = 's' + String(r.status)[0];
-    const evHead = el('h3', {}, 'События Kafka после этого запроса (5 c)');
+    const shown = ['x-write-lsn', 'x-served-by', 'idempotent-replayed', 'location'];
+    const hdrs = shown.filter((h) => r.headers.get(h)).map((h) => el('div', {}, el('b', {}, h), ': ', r.headers.get(h)));
+    const evHead = el('h3', {}, t('api.after'));
     put(out,
-      el('h3', {}, 'Ответ'),
-      el('div', { class: 'resp-meta' }, el('span', { class: 'status ' + cls }, r.status || 'ERR'), el('span', { class: 'muted' }, `${r.ms} ms`)),
-      hdrs.length ? el('div', { class: 'hdrs' }, hdrs) : null,
+      el('h3', {}, t('api.response')),
+      el('div', { class: 'status-line' }, el('span', { class: 'code c' + String(r.status)[0] }, r.status || 'ERR'), el('span', { class: 'muted' }, `${r.ms} ms`)),
+      hdrs.length ? el('div', { class: 'headers' }, hdrs) : null,
       el('pre', { class: 'json', html: jsonHTML(r.data) }),
-      el('div', { class: 'section' }, evHead, evBox));
+      evHead, evBox);
     setTimeout(() => {
       watchers.delete(watcher);
-      evHead.textContent = after.length
-        ? `События Kafka после этого запроса: ${after.length}`
-        : 'Событий Kafka после этого запроса не было (чтение или синхронная операция)';
+      evHead.textContent = n ? t('api.afterN', { n }) : t('api.afterNone');
     }, 5000);
   });
 
-  const respCodes = Object.entries(op.responses || {}).map(([code, r]) => [el('code', {}, code), el('span', {}, r.description)]);
-  const reqSchema = op.requestBody && op.requestBody.content['application/json'].schema;
+  const flow = loc(op, 'x-flow');
+  const codes = Object.entries(op.responses || {}).map(([c, r]) => [el('code', {}, c), el('span', {}, loc(r, 'description'))]);
 
   put(box,
-    el('div', { class: 'op-head' }, el('span', { class: 'm ' + o.method }, o.method.toUpperCase()), el('span', { class: 'path' }, o.path),
-      el('span', { class: 'badge' }, op.tags[0])),
-    el('div', { class: 'op-summary' }, op.summary),
-    el('div', { class: 'op-desc' }, op.description),
-    op['x-flow'] ? el('div', { class: 'section' }, el('h3', {}, 'Что происходит внутри'), el('ol', { class: 'flow' }, op['x-flow'].map((s) => el('li', {}, s)))) : null,
-    op['x-events'] ? el('div', { class: 'section' }, el('h3', {}, 'Публикует в Kafka'), op['x-events'].map((s) => el('span', { class: 'chip' }, s))) : null,
-    el('div', { class: 'section' }, el('h3', {}, 'Запрос'),
-      el('div', { class: 'params' },
-        el('div', { class: 'pname' }, 'сервер'), serverSel,
-        paramRows.flat()),
-      bodyArea ? el('div', { class: 'section' }, el('h3', {}, 'Тело (application/json)'), bodyArea,
-        reqSchema ? el('div', { class: 'schema', style: 'margin-top:8px' }, schemaView(reqSchema)) : null) : null,
-      el('div', { class: 'row', style: 'margin-top:12px' }, sendBtn)),
+    el('div', { class: 'ep-head' },
+      el('span', { class: 'verb ' + o.method }, o.method.toUpperCase()),
+      el('span', { class: 'path' }, o.path),
+      el('span', { class: 'svc' }, op.tags[0])),
+    el('h2', { class: 'ep-title' }, loc(op, 'summary')),
+    el('p', { class: 'ep-desc' }, loc(op, 'description')),
+    flow && flow.length ? [el('h3', {}, t('api.inside')), el('ol', { class: 'inside' }, flow.map((s) => el('li', {}, s)))] : null,
+    op['x-events'] ? [el('h3', {}, t('api.publishes')), el('div', { class: 'chips publishes' }, op['x-events'].map((s) => el('span', { class: 'chip' }, s)))] : null,
+    el('h3', {}, t('api.request')),
+    isSSE ? el('p', { class: 'muted' }, t('api.sse')) : null,
+    el('div', { class: 'form' }, el('label', {}, t('api.server')), serverSel, rows.flat()),
+    bodyArea ? [el('h3', {}, t('api.body') + ', application/json'), bodyArea,
+      json.schema ? el('details', { class: 'more' }, el('summary', {}, t('api.fields')), el('div', { class: 'schema' }, schemaView(json.schema))) : null] : null,
+    el('div', { class: 'row' }, sendBtn),
     out,
-    el('div', { class: 'section' }, el('h3', {}, 'Коды ответа'), el('div', { class: 'codes' }, respCodes.flat())),
-    el('div', { class: 'section' }, el('h3', {}, 'curl (напрямую в сервис)'), curlPre));
+    el('h3', {}, t('api.codes')), el('div', { class: 'codes' }, codes.flat()),
+    el('h3', {}, t('api.curl')), curlPre);
 
   box.oninput = updateCurl;
   box.onchange = updateCurl;
   updateCurl();
 }
 
-/* =====================================================================
-   cluster tab
-   ===================================================================== */
-function card(id, title, ...content) {
-  put($(id), el('h2', {}, title), content);
+/* ---------------------------------------------------------------- cluster */
+function card(id, title, lede, ...content) {
+  put($(id), el('h2', {}, t(title)), lede ? el('p', { class: 'lede' }, t(lede)) : null, content);
 }
+const tag = (cls, text) => el('span', { class: 'tag ' + cls }, text);
+const facts = (pairs) => el('dl', { class: 'facts' }, pairs.map(([k, v]) => [el('dt', {}, t(k)), el('dd', {}, v)]));
 
 function renderKafka() {
   const k = kafkaState;
   if (!k) return;
+  const parts = Object.values(k.topics || {}).flat();
   const brokers = el('div', { class: 'brokers' }, (k.brokers || []).map((b) =>
-    el('div', { class: 'broker ' + (b.up ? 'up' : 'down') }, el('b', {}, b.addr.split(':')[0]), b.up ? `id ${b.id}` : 'остановлен')));
-  const rows = Object.keys(k.topics || {}).sort().map((t) => el('tr', {},
-    el('td', { class: 'mono', style: `color:${(TOPIC[t] || {}).color}` }, t),
-    el('td', {}, el('div', { class: 'parts' }, k.topics[t].map((p) => {
-      const offline = p.leader < 0;
-      const shrunk = (p.isr || []).length < (p.replicas || []).length;
-      return el('span', { class: 'part' + (offline ? ' offline' : shrunk ? ' shrunk' : ''),
-        title: `partition ${p.id}: leader ${p.leader}, replicas [${p.replicas}], ISR [${p.isr}]` }, `p${p.id} L${p.leader} ·${(p.isr || []).length}`);
+    el('div', { class: 'brk' + (b.up ? '' : ' down') }, el('b', {}, b.addr.split(':')[0]),
+      el('div', {}, b.up ? t('c.up', { n: parts.filter((p) => p.leader === b.id).length }) : t('c.stopped')))));
+  const rows = Object.keys(k.topics || {}).sort().map((name) => el('tr', {},
+    el('td', { class: 'mono', style: `color:${(TOPIC[name] || {}).color || 'inherit'}` }, name),
+    el('td', {}, el('div', { class: 'parts' }, k.topics[name].map((p) => {
+      const lost = p.leader < 0;
+      const shortIsr = (p.isr || []).length < (p.replicas || []).length;
+      return el('span', { class: 'part' + (lost ? ' lost' : shortIsr ? ' short' : ''),
+        title: `partition ${p.id}: leader ${p.leader}, replicas [${p.replicas}], ISR [${p.isr}]` }, `p${p.id} L${p.leader} ${(p.isr || []).length}/3`);
     })))));
-  card('#cl-kafka', 'Kafka', brokers,
-    el('table', {}, el('tr', {}, el('th', {}, 'топик'), el('th', {}, 'партиции: лидер · размер ISR')), rows),
-    el('div', { class: 'hint', style: 'margin-top:8px' }, 'Остановите брокер (docker stop kafka-2): лидеры его партиций переедут, ISR станет 2 (жёлтый). acks=all и min.insync=2 позволяют писать дальше. При двух остановленных брокерах запись невозможна, события ждут в outbox.'),
-    k.error ? el('div', { class: 'badge bad' }, k.error) : null);
+  card('#c-kafka', 'c.kafka', 'c.kafkaLede', brokers,
+    el('table', {}, el('tr', {}, el('th', {}, t('c.topic')), el('th', {}, t('c.partitions'))), rows),
+    el('div', { class: 'legend' },
+      el('span', {}, el('span', { class: 'part' }, '3/3'), ' ', t('c.lgOk')),
+      el('span', {}, el('span', { class: 'part short' }, '2/3'), ' ', t('c.lgShort')),
+      el('span', {}, el('span', { class: 'part lost' }, 'L-1'), ' ', t('c.lgLost'))),
+    el('p', { class: 'small muted' }, t('c.kafkaTip')),
+    k.error ? el('p', { class: 'result bad' }, k.error) : null);
 }
 
 function renderLeader() {
   const rows = leaderState.map((x) => {
     const e = x.ok && x.data.election;
     return el('tr', {}, el('td', { class: 'mono' }, x.svc),
-      el('td', {}, x.ok ? (e.isLeader ? el('span', { class: 'badge ok' }, 'ЛИДЕР') : el('span', { class: 'badge' }, 'follower')) : el('span', { class: 'badge bad' }, 'нет ответа')),
-      el('td', { class: 'num mono' }, e && e.isLeader ? e.fencingToken : ''));
+      el('td', {}, x.ok ? (e.isLeader ? tag('lead', t('c.isLeader')) : tag('', t('c.follower'))) : tag('bad', t('c.noAnswer'))),
+      el('td', { class: 'n' }, e && e.isLeader ? e.fencingToken : ''));
   });
   const any = leaderState.find((x) => x.ok);
-  const fence = any ? (any.data.fence || []).map((f) => el('tr', {}, el('td', {}, `shard-${f.shard}`), el('td', { class: 'num mono' }, f.token), el('td', { class: 'mono' }, f.holder))) : [];
+  const fence = any ? (any.data.fence || []).map((f) => el('tr', {}, el('td', {}, `shard-${f.shard}`), el('td', { class: 'n' }, f.token), el('td', { class: 'mono' }, f.holder))) : [];
   const leader = leaderState.find((x) => x.ok && x.data.election.isLeader);
-  const stallBtn = el('button', { class: 'btn warn', disabled: !leader }, 'Заморозить лидера на 12 c');
-  stallBtn.addEventListener('click', busy(stallBtn, async () => {
-    await api('POST', `/svc/${leader.svc}/admin/expirer/stall?seconds=12`);
+  const stall = el('button', { class: 'btn alarm', disabled: !leader }, t('c.stall'));
+  const note = el('p', { class: 'small muted' }, '');
+  stall.addEventListener('click', busy(stall, async () => {
+    const r = await api('POST', `/svc/${leader.svc}/admin/expirer/stall?seconds=12`);
+    note.textContent = r.ok ? t('c.stallDone') : t('res.error', failMsg(r));
   }));
-  card('#cl-leader', 'Лидер inventory (etcd)',
-    el('table', {}, el('tr', {}, el('th', {}, 'экземпляр'), el('th', {}, 'роль'), el('th', { class: 'num' }, 'fencing token')), rows),
-    el('div', { class: 'section' }, el('h3', {}, 'leader_fence в шардах'),
-      el('table', {}, el('tr', {}, el('th', {}, 'шард'), el('th', { class: 'num' }, 'token'), el('th', {}, 'кто писал')), fence)),
-    el('div', { class: 'row', style: 'margin-top:10px' }, stallBtn),
-    el('div', { class: 'hint', style: 'margin-top:6px' }, 'Замороженный лидер теряет lease, etcd выбирает другой экземпляр с большим токеном. Проснувшись, старый пытается записать с прежним токеном и получает отказ базы ([FENCED] в логах).'));
+  card('#c-leader', 'c.leader', 'c.leaderLede',
+    el('table', {}, el('tr', {}, el('th', {}, t('c.inst')), el('th', {}, t('c.role')), el('th', { class: 'n' }, t('c.token'))), rows),
+    el('h3', {}, t('c.fence')),
+    el('table', {}, el('tr', {}, el('th', {}, t('c.shard')), el('th', { class: 'n' }, t('c.token')), el('th', {}, t('c.writer'))), fence),
+    el('div', { class: 'row' }, stall), note);
 }
 
 async function renderCluster() {
@@ -964,136 +1012,161 @@ async function renderCluster() {
     api('GET', '/svc/inventory-1/admin/shards', { quiet: true }),
     api('GET', '/svc/order/orders/stats', { quiet: true }),
   ]);
-  if (activeTab !== 'cluster') return;
+  if (view !== 'cluster') return;
+  const down = (svc) => el('p', { class: 'result bad' }, t('c.svcDown', { svc }));
 
-  // PostgreSQL
   if (pg.ok) {
     const reps = (pg.data.primary && pg.data.primary.replicas) || [];
     const r = pg.data.replica || {};
-    card('#cl-pg', 'PostgreSQL репликация (orders)',
-      el('div', { class: 'kv' },
-        el('div', {}, 'primary LSN'), el('div', { class: 'mono' }, pg.data.primaryLsn),
-        el('div', {}, 'режим'), el('div', {}, pg.data.synchronousStandbyNames ? el('span', { class: 'badge warn' }, 'синхронный: ' + pg.data.synchronousStandbyNames) : el('span', { class: 'badge ok' }, 'асинхронный')),
-        el('div', {}, 'реплика применила'), el('div', { class: 'mono' }, r.replayLsn || pg.data.replicaError || '·'),
-        el('div', {}, 'задержка применения'), el('div', { class: 'mono' }, r.recoveryMinApplyDelay || '·')),
-      el('table', { style: 'margin-top:10px' }, el('tr', {}, el('th', {}, 'standby'), el('th', {}, 'state'), el('th', {}, 'sync'), el('th', { class: 'num' }, 'lag, байт'), el('th', { class: 'num' }, 'lag, ms')),
-        reps.map((x) => el('tr', {}, el('td', { class: 'mono' }, x.application), el('td', {}, x.state), el('td', {}, x.syncState),
-          el('td', { class: 'num mono' }, x.lagBytes), el('td', { class: 'num mono' }, Math.round(x.replayLagMs))))),
-      reps.length ? null : el('div', { class: 'badge bad', style: 'margin-top:8px' }, 'реплика не подключена'));
-  } else card('#cl-pg', 'PostgreSQL репликация (orders)', el('div', { class: 'badge bad' }, 'order-service не отвечает'));
+    card('#c-pg', 'c.pg', 'c.pgLede',
+      facts([
+        ['c.lsn', el('span', { class: 'mono' }, pg.data.primaryLsn)],
+        ['c.mode', pg.data.synchronousStandbyNames ? tag('warn', `${t('c.sync')}: ${pg.data.synchronousStandbyNames}`) : tag('ok', t('c.async'))],
+        ['c.replayed', el('span', { class: 'mono' }, r.replayLsn || pg.data.replicaError || '')],
+        ['c.delay', el('span', { class: 'mono' }, r.recoveryMinApplyDelay || '0')],
+      ]),
+      reps.length
+        ? el('table', { style: 'margin-top:12px' },
+          el('tr', {}, el('th', {}, t('c.standby')), el('th', {}, t('c.state')), el('th', { class: 'n' }, t('c.lagBytes')), el('th', { class: 'n' }, t('c.lagMs'))),
+          reps.map((x) => el('tr', {}, el('td', { class: 'mono' }, x.application), el('td', {}, `${x.state}, ${x.syncState}`),
+            el('td', { class: 'n' }, fmtNum(x.lagBytes)), el('td', { class: 'n' }, Math.round(x.replayLagMs)))))
+        : el('p', { class: 'result bad' }, t('c.noReplica')));
+  } else card('#c-pg', 'c.pg', null, down('order-service'));
 
-  // MongoDB
   if (mongo.ok) {
-    card('#cl-mongo', 'MongoDB replica set',
-      el('div', { class: 'kv' }, el('div', {}, 'set / term'), el('div', { class: 'mono' }, `${mongo.data.set} / ${mongo.data.electionTerm}`),
-        el('div', {}, 'чтение / запись'), el('div', { class: 'mono' }, `${mongo.data.readPreference} / w:${mongo.data.writeConcern}`)),
-      el('table', { style: 'margin-top:10px' }, el('tr', {}, el('th', {}, 'узел'), el('th', {}, 'роль'), el('th', { class: 'num' }, 'отставание, c')),
+    card('#c-mongo', 'c.mongo', 'c.mongoLede',
+      facts([
+        ['c.term', el('span', { class: 'mono' }, `${mongo.data.set}, ${mongo.data.electionTerm}`)],
+        ['c.rw', el('span', { class: 'mono' }, `${mongo.data.readPreference} / w:${mongo.data.writeConcern}`)],
+      ]),
+      el('table', { style: 'margin-top:12px' },
+        el('tr', {}, el('th', {}, t('c.node')), el('th', {}, t('c.role')), el('th', { class: 'n' }, t('c.lagS'))),
         (mongo.data.members || []).map((m) => el('tr', {}, el('td', { class: 'mono' }, m.name),
-          el('td', {}, el('span', { class: 'badge ' + (m.state === 'PRIMARY' ? 'ok' : m.healthy ? '' : 'bad') }, m.state)),
-          el('td', { class: 'num mono' }, m.lagSeconds !== undefined ? m.lagSeconds : '')))),
-      el('div', { class: 'hint', style: 'margin-top:8px' }, 'docker kill primary: оставшиеся узлы выберут новый primary примерно за 10 c, term вырастет.'));
-  } else card('#cl-mongo', 'MongoDB replica set', el('div', { class: 'badge bad' }, 'catalog-service не отвечает'));
+          el('td', {}, tag(m.state === 'PRIMARY' ? 'lead' : m.healthy ? '' : 'bad', m.state)),
+          el('td', { class: 'n' }, m.lagSeconds !== undefined ? m.lagSeconds : '')))),
+      el('p', { class: 'small muted' }, t('c.mongoTip')));
+  } else card('#c-mongo', 'c.mongo', null, down('catalog-service'));
 
-  // channels
-  const bState = breakers.ok ? breakers.data : {};
+  const bs = breakers.ok ? breakers.data : {};
   const chRow = (ch, offers) => el('tr', {}, el('td', { class: 'mono' }, ch),
-    el('td', {}, el('span', { class: 'badge ' + (bState[ch] === 'OPEN' ? 'bad' : bState[ch] === 'HALF_OPEN' ? 'warn' : 'ok') }, bState[ch] || '·')),
-    el('td', {}, offers.ok && offers.data.down ? el('span', { class: 'badge bad' }, '503') : el('span', { class: 'badge ok' }, 'доступен')),
-    el('td', { class: 'num mono' }, offers.ok ? Object.keys(offers.data.offers || {}).length : ''),
-    el('td', { class: 'num mono' }, offers.ok ? offers.data.staleUpdatesIgnored : ''));
-  card('#cl-sync', 'Каналы продаж',
-    el('table', {}, el('tr', {}, el('th', {}, 'канал'), el('th', {}, 'circuit breaker'), el('th', {}, 'API'), el('th', { class: 'num' }, 'офферов'), el('th', { class: 'num' }, 'старых версий отброшено')),
-      chRow('kaspi', kaspi), chRow('site', site)),
-    el('div', { class: 'hint', style: 'margin-top:8px' }, 'Сбой Kaspi включается кнопкой на вкладке «Поток». Маркетплейс принимает обновление, только если его version больше сохранённой.'));
+    el('td', {}, tag(bs[ch] === 'OPEN' ? 'bad' : bs[ch] === 'HALF_OPEN' ? 'warn' : 'ok', bs[ch] || '')),
+    el('td', {}, offers.ok && offers.data.down ? tag('bad', '503') : tag('ok', t('c.reachable'))),
+    el('td', { class: 'n' }, offers.ok ? Object.keys(offers.data.offers || {}).length : ''),
+    el('td', { class: 'n' }, offers.ok ? offers.data.staleUpdatesIgnored : ''));
+  card('#c-channels', 'c.channels', 'c.channelsLede',
+    el('table', {}, el('tr', {}, el('th', {}, t('c.channel')), el('th', {}, t('c.breaker')), el('th', {}, t('c.api')),
+      el('th', { class: 'n' }, t('c.offers')), el('th', { class: 'n' }, t('c.stale'))),
+    chRow('kaspi', kaspi), chRow('site', site)));
 
-  // payments
   const c = chaos.ok ? chaos.data : { failRate: 0, delayMs: 0 };
-  const fr = el('input', { type: 'number', min: 0, max: 1, step: 0.1, value: c.failRate, style: 'width:80px' });
-  const dl = el('input', { type: 'number', min: 0, step: 100, value: c.delayMs, style: 'width:90px' });
-  const save = el('button', { class: 'btn' }, 'Применить');
+  const fr = el('input', { type: 'number', min: 0, max: 1, step: 0.1, value: c.failRate, style: 'width:90px' });
+  const dl = el('input', { type: 'number', min: 0, step: 100, value: c.delayMs, style: 'width:100px' });
+  const save = el('button', { class: 'btn' }, t('c.apply'));
   save.addEventListener('click', busy(save, () => api('POST', '/svc/payment/admin/chaos', { body: { failRate: +fr.value, delayMs: +dl.value } })));
   const a = audit.ok ? audit.data : {};
-  card('#cl-pay', 'Платежи',
-    el('div', { class: 'row' }, el('label', { class: 'field' }, 'вероятность отказа', fr), el('label', { class: 'field' }, 'задержка, ms', dl), save),
-    el('div', { class: 'kv', style: 'margin-top:10px' },
-      el('div', {}, 'сумма всех проводок'), el('div', { class: 'mono' }, a.sumOfAllEntries ?? '·'),
-      el('div', {}, 'несбалансированных tx'), el('div', { class: 'mono' }, a.unbalancedTransactions ?? '·'),
-      el('div', {}, 'повторов SERIALIZABLE'), el('div', { class: 'mono' }, a.serializationRetries ?? '·'),
-      el('div', {}, 'инварианты'), el('div', {}, a.invariantsOk ? el('span', { class: 'badge ok' }, 'ok') : el('span', { class: 'badge bad' }, 'нарушены'))));
+  const payEl = $('#c-pay');
+  if (!payEl.contains(document.activeElement)) {
+    card('#c-pay', 'c.pay', 'c.payLede',
+      el('div', { class: 'row' }, el('label', { class: 'field' }, t('c.failRate'), fr), el('label', { class: 'field' }, t('c.delayMs'), dl), save),
+      el('div', { style: 'margin-top:14px' }, facts([
+        ['c.sum', a.sumOfAllEntries ?? ''],
+        ['c.unbalanced', a.unbalancedTransactions ?? ''],
+        ['c.retries', a.serializationRetries ?? ''],
+        ['c.invariants', a.invariantsOk ? tag('ok', t('c.ok')) : tag('bad', t('c.broken'))],
+      ])));
+  }
 
-  // stock: source of truth vs projections
   const catMap = {};
   for (const d of (cat.ok && cat.data.items) || []) catMap[d._id || d.sku] = d.stock || {};
   const kOffers = (kaspi.ok && kaspi.data.offers) || {};
-  const items = (inv.ok && inv.data.items) || [];
   const prev = renderCluster.prev || {};
   const next = {};
-  const rows = items.map((p) => {
+  const rows = ((inv.ok && inv.data.items) || []).map((p) => {
     const s = p.stock || {};
     const cs = catMap[p.sku] || {};
     const ko = kOffers[p.sku] || {};
     const sig = `${s.available}/${s.reserved}/${s.sold}`;
     next[p.sku] = sig;
-    const lag = (v) => (v !== undefined && v !== s.available ? el('span', { class: 'diff' }, v) : v ?? '·');
-    return el('tr', { class: prev[p.sku] && prev[p.sku] !== sig ? 'changed' : '' },
-      el('td', { class: 'mono' }, p.sku), el('td', {}, p.name), el('td', { class: 'num mono' }, p.shard),
-      el('td', { class: 'num mono' }, s.available), el('td', { class: 'num mono' }, s.reserved), el('td', { class: 'num mono' }, s.sold),
-      el('td', { class: 'num mono' }, s.version), el('td', { class: 'num mono' }, lag(cs.available)), el('td', { class: 'num mono' }, lag(ko.available)));
+    const copy = (v) => el('td', { class: 'n' + (v !== undefined && v !== s.available ? ' behind' : '') }, v ?? '');
+    return el('tr', { class: prev[p.sku] && prev[p.sku] !== sig ? 'moved' : '' },
+      el('td', { class: 'mono' }, p.sku), el('td', {}, p.name), el('td', { class: 'n' }, p.shard),
+      el('td', { class: 'n' }, s.available), el('td', { class: 'n' }, s.reserved), el('td', { class: 'n' }, s.sold),
+      el('td', { class: 'n' }, s.version), copy(cs.available), copy(ko.available));
   });
   renderCluster.prev = next;
-  card('#cl-stock', 'Остатки: источник правды и его копии',
-    el('table', {}, el('tr', {}, el('th', {}, 'sku'), el('th', {}, 'товар'), el('th', { class: 'num' }, 'шард'),
-      el('th', { class: 'num' }, 'available'), el('th', { class: 'num' }, 'reserved'), el('th', { class: 'num' }, 'sold'), el('th', { class: 'num' }, 'version'),
-      el('th', { class: 'num' }, 'в каталоге (Mongo)'), el('th', { class: 'num' }, 'в Kaspi')), rows),
-    el('div', { class: 'hint', style: 'margin-top:8px' }, 'Источник правды: PostgreSQL шарды inventory (сильная консистентность). Каталог и Kaspi обновляются событиями stock.changes (eventual consistency): расхождение подсвечено жёлтым и исчезает за миллисекунды.'));
+  card('#c-stock', 'c.stock', 'c.stockLede',
+    el('table', {}, el('tr', {}, el('th', {}, 'sku'), el('th', {}, t('c.product')), el('th', { class: 'n' }, t('c.shard')),
+      ['available', 'reserved', 'sold', 'version'].map((h) => el('th', { class: 'n' }, h)),
+      el('th', { class: 'n' }, t('c.inCatalog')), el('th', { class: 'n' }, t('c.inKaspi'))), rows));
 
-  // shards
   if (shards.ok) {
-    card('#cl-shards', 'Шарды inventory',
-      el('div', { class: 'hint' }, 'fnv32a(sku) % 16 = бакет, бакет переводится в шард'),
-      el('div', { class: 'buckets' }, shards.data.bucketToShard.map((s, b) => el('div', { class: 'bucket s' + s, title: `бакет ${b} → shard-${s}` }, b))),
-      el('table', {}, el('tr', {}, el('th', {}, 'шард'), el('th', { class: 'num' }, 'товаров'), el('th', { class: 'num' }, 'броней')),
-        (shards.data.shards || []).map((s) => el('tr', {}, el('td', {}, s.name || `shard-${s.shard}`), el('td', { class: 'num mono' }, s.products), el('td', { class: 'num mono' }, s.reservations)))));
-  }
+    card('#c-shards', 'c.shards', 'c.shardsLede',
+      el('div', { class: 'buckets' }, shards.data.bucketToShard.map((s, b) => el('div', { class: 'bucket s' + s, title: `bucket ${b}: shard-${s}` }, b))),
+      el('table', {}, el('tr', {}, el('th', {}, t('c.shard')), el('th', { class: 'n' }, t('c.products')), el('th', { class: 'n' }, t('c.reservations'))),
+        (shards.data.shards || []).map((s) => el('tr', {}, el('td', {}, s.name || `shard-${s.shard}`), el('td', { class: 'n' }, s.products), el('td', { class: 'n' }, s.reservations)))));
+  } else card('#c-shards', 'c.shards', null, down('inventory-1'));
 
-  // stats
   if (stats.ok) {
-    card('#cl-stats', 'Заказы: GROUP BY ROLLUP (с реплики)',
-      el('table', {}, el('tr', {}, el('th', {}, 'канал'), el('th', {}, 'статус'), el('th', { class: 'num' }, 'заказов'), el('th', { class: 'num' }, 'выручка, ₸')),
-        (stats.data.rows || []).map((r) => el('tr', { style: r.status === 'ALL' ? 'font-weight:600' : '' },
-          el('td', {}, r.channel), el('td', {}, r.status), el('td', { class: 'num mono' }, r.orders), el('td', { class: 'num mono' }, (r.revenueKzt || 0).toLocaleString('ru-RU'))))));
-  }
+    card('#c-stats', 'c.stats', 'c.statsLede',
+      el('table', {}, el('tr', {}, el('th', {}, t('c.channel')), el('th', {}, t('c.status')), el('th', { class: 'n' }, t('c.orders')), el('th', { class: 'n' }, t('c.revenue'))),
+        (stats.data.rows || []).map((r) => el('tr', { class: r.status === 'ALL' ? 'total' : '' },
+          el('td', {}, r.channel), el('td', {}, r.status), el('td', { class: 'n' }, r.orders), el('td', { class: 'n' }, fmtNum(r.revenueKzt || 0))))));
+  } else card('#c-stats', 'c.stats', null, down('order-service'));
+
   renderKafka();
   renderLeader();
 }
 
-/* =====================================================================
-   tabs and timers
-   ===================================================================== */
-let activeTab = 'flow';
-function openTab(name) {
-  if (!document.getElementById('tab-' + name)) name = 'flow';
-  activeTab = name;
-  for (const x of document.querySelectorAll('nav button')) x.classList.toggle('active', x.dataset.tab === name);
-  for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.id === 'tab-' + name);
-  if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+/* ---------------------------------------------------------------- tabs, language, timers */
+let view = 'flow';
+function openView(name) {
+  if (!document.getElementById('view-' + name)) name = 'flow';
+  view = name;
+  for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.view === name));
+  for (const s of document.querySelectorAll('.view')) s.classList.toggle('on', s.id === 'view-' + name);
+  if (location.hash.slice(1) !== name) history.replaceState(null, '', location.search + '#' + name);
   if (name === 'cluster') renderCluster();
 }
-for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => openTab(b.dataset.tab));
-window.addEventListener('hashchange', () => openTab(location.hash.slice(1)));
-if (location.hash) setTimeout(() => openTab(location.hash.slice(1)));
+for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => openView(b.dataset.view));
+window.addEventListener('hashchange', () => openView(location.hash.slice(1)));
+
+function setLang(l) {
+  if (!I18N[l]) return;
+  LANG = l;
+  localStorage.setItem('omnistock.lang', l);
+  applyStatic();
+  drawDiagram();
+  fillFilter();
+  renderFeed();
+  paintProducts();
+  paintResult();
+  paintOutage();
+  drawJourney();
+  renderOpList();
+  if (curOp) showOp(curOp);
+  if (view === 'cluster') renderCluster();
+}
+for (const b of document.querySelectorAll('.langs button')) b.addEventListener('click', () => setLang(b.dataset.lang));
 
 function every(ms, fn) {
   const tick = async () => { try { await fn(); } catch { /* next tick */ } setTimeout(tick, ms); };
   tick();
 }
 
-drawTopology();
+applyStatic();
+drawDiagram();
+fillFilter();
+renderFeed();
+paintResult();
+paintOutage();
+drawJourney();
 bindScenarios();
 connectEvents();
 loadProducts();
+syncOutage();
 loadSpec();
+openView(location.hash.slice(1) || 'flow');
 every(2000, pollHealth);
 every(3000, pollKafka);
 every(3000, pollLeader);
-every(2500, () => (activeTab === 'cluster' && !document.hidden ? renderCluster() : null));
+every(2500, () => (view === 'cluster' && !document.hidden ? renderCluster() : null));

@@ -1,128 +1,168 @@
-# OmniStock: омниканальная платформа заказов и складских остатков
+# OmniStock
 
-Магазин продаёт один и тот же товар одновременно в Kaspi, на своём сайте и в офлайн-кассе (POS). Главная задача системы: **ни при какой нагрузке не продать больше, чем есть на складе**, даже если заказы из разных каналов приходят одновременно, сервисы падают, а сообщения дублируются или приходят не по порядку.
+**English** | [Русский](README.ru.md) | [Қазақша](README.kk.md)
 
-Проект собран как реальный продукт, который можно развивать дальше (SaaS для магазинов, продающих в нескольких каналах), и при этом показывает на практике все темы курса Data-Intensive Applications.
+Orders and stock for a shop that sells the same goods on Kaspi, on its own website and at an offline till (POS) at the same time.
+
+The main rule: **never sell more than is in stock**, even when orders from all channels arrive at once, services crash, and messages come twice or out of order.
+
+The project is a working product that can grow into a SaaS for multichannel shops. It also covers every topic of the Data-Intensive Applications course in practice.
 
 ![architecture](docs/architecture.png)
 
-Диаграмма: [`docs/architecture.svg`](docs/architecture.svg) (PNG для Canvas: [`docs/architecture.png`](docs/architecture.png)).
-Контракты событий и API: [`docs/CONTRACTS.md`](docs/CONTRACTS.md). Шпаргалка к защите: [`docs/DEFENSE.md`](docs/DEFENSE.md).
+## Contents
 
-## Быстрый старт
+- [Quick start](#quick-start)
+- [Web console](#web-console)
+- [Failure scenarios](#failure-scenarios)
+- [Load tests](#load-tests)
+- [Services](#services)
+- [Course topics in the code](#course-topics-in-the-code)
+- [Measured results](#measured-results)
+- [Repository layout](#repository-layout)
+- [Design decisions](#design-decisions)
+- [Other documents](#other-documents)
 
-Нужно: Docker Desktop (≥ 6 GB RAM для Docker), PowerShell 7 (`pwsh`). Go 1.27 нужен только для `encbench` и тестов.
+## Quick start
+
+You need Docker Desktop (at least 6 GB RAM for Docker) and PowerShell 7 (`pwsh`). Go 1.27 is only needed for tests and `encbench`.
 
 ```powershell
-docker compose up -d --build        # 25 контейнеров, первый билд ~3-5 мин
-docker compose ps                   # все healthy, kafka-init и mongo-init Exited (0)
-pwsh ./scripts/seed.ps1             # каталог из 14 товаров на 2 шардах
-pwsh ./scripts/demo.ps1             # пошаговое демо (Enter между шагами), -NoPause, -From 5
-docker compose down -v              # остановить и удалить данные
+docker compose up -d --build   # 25 containers, first build takes 3-5 min
+docker compose ps              # all healthy; kafka-init and mongo-init Exited (0)
+pwsh ./scripts/seed.ps1        # 14 products on 2 shards
 ```
 
-**Веб-консоль: http://localhost:8090** (сервис `console`, без внешних зависимостей, работает офлайн):
+Then open **http://localhost:8090**.
 
-- **Поток**: схема сервисов и топиков Kafka, по которой в реальном времени бегут события (консоль читает все партиции и декодирует Protobuf в JSON). Кнопки сценариев: заказ, отказ оплаты с компенсацией, 5 дублей вебхука Kaspi, распродажа 30 заказов разом, пополнение склада, сбой Kaspi с DLQ. Для последнего заказа видны шаги саги, `order_history` и остаток в inventory, MongoDB и Kaspi.
-- **API**: интерактивная документация по OpenAPI 3 ([`services/console/web/static/openapi.json`](services/console/web/static/openapi.json)), 37 эндпоинтов всех сервисов. Для каждого: что происходит внутри, какие события публикуются, форма запроса, ответ с заголовками, события Kafka после запроса и готовый `curl`.
-- **Кластер**: брокеры Kafka с лидерами и ISR партиций, лидер inventory и fencing token (кнопка «заморозить лидера»), репликация PostgreSQL, MongoDB replica set, circuit breakers, настройки сбоев платежей, остатки и их копии, карта шардов, статистика ROLLUP.
-
-Вкладку можно открыть по ссылке: `http://localhost:8090/#api`, `#cluster`.
-
-Сценарии отказов (каждый самодостаточный, ~1 мин):
-
-| Скрипт | Что показывает |
+| Command | What it does |
 |---|---|
-| `scripts/chaos/kafka-broker-down.ps1` | RF=3, min.insync=2: 1 брокер упал → работаем; 2 брокера → Kafka отказывает в записи, события ждут в outbox, после восстановления доходят |
-| `scripts/chaos/leader-failover.ps1` | etcd: падение лидера → перевыборы за ~3 с; «замороженный» лидер (zombie) отклоняется базой по fencing token |
-| `scripts/chaos/mongo-failover.ps1` | `docker kill` primary MongoDB → выборы за ~10 с, каталог продолжает работать |
-| `scripts/chaos/replica-lag.ps1` | лаг реплики 5 с: eventual-чтение не видит заказ, read-your-writes (по WAL LSN) видит |
-| `scripts/chaos/sync-replication.ps1` | синхронная репликация: реплика упала → COMMIT блокируется (CAP на практике) |
-| `scripts/chaos/marketplace-outage.ps1` | Kaspi API недоступен → retry с jitter → circuit breaker OPEN → DLQ → replay |
-| `scripts/chaos/late-payment.ps1` | payment-service лежит → бронь истекла → заказ отменён → оплата пришла позже → автоматический refund |
-| `scripts/chaos/consumer-down.ps1` | consumer выключен → lag в Kafka растёт → после старта дочитывает, ничего не потеряно |
+| `pwsh ./scripts/demo.ps1` | step by step demo in the terminal (`-NoPause`, `-From 5`) |
+| `docker compose logs -f order-service` | saga logs: `[PRODUCED]`, `[CONSUMED]`, `[SAGA]` |
+| `docker compose down -v` | stop and delete all data |
 
-Нагрузочные тесты (k6 в Docker, ничего ставить не нужно):
+## Web console
+
+http://localhost:8090, service `console`. It has no outside dependencies and works offline. The interface is in English, Russian and Kazakh (switch in the top right corner or `?lang=ru`, `?lang=kk`).
+
+| Tab | What you see |
+|---|---|
+| **Live flow** | Services and Kafka topics. Every real event moves across the diagram. Scenario buttons: order, declined card, Kaspi webhook sent 5 times, flash sale, restock, Kaspi outage and dead letters. For the last order: each saga step with timing, status history, stock in PostgreSQL, MongoDB and Kaspi. |
+| **API** | OpenAPI 3 reference for all 37 endpoints ([`openapi.json`](services/console/web/static/openapi.json)). For each: what happens inside, which events are published, a request form, the response with headers, the Kafka events that followed, and a ready `curl`. |
+| **Cluster** | Kafka brokers with partition leaders and ISR, inventory leader and fencing token (freeze button), PostgreSQL replication, MongoDB replica set, circuit breakers, payment failure settings, stock and its copies, shard map, ROLLUP stats. |
+
+Direct links: `http://localhost:8090/#api`, `#cluster`.
+
+## Failure scenarios
+
+Each script is self-contained and takes about a minute.
+
+| Script | What it shows |
+|---|---|
+| `scripts/chaos/kafka-broker-down.ps1` | 1 broker down: writes go on. 2 down: Kafka refuses writes, events wait in the outbox and arrive after recovery. |
+| `scripts/chaos/leader-failover.ps1` | etcd elects a new leader in about 3 s. A frozen old leader is rejected by the database (fencing token). |
+| `scripts/chaos/mongo-failover.ps1` | `docker kill` of the MongoDB primary: new primary in about 10 s, catalog keeps working. |
+| `scripts/chaos/replica-lag.ps1` | replica 5 s behind: an eventual read misses the order, read-your-writes (by WAL LSN) finds it. |
+| `scripts/chaos/sync-replication.ps1` | synchronous replication: replica down, so COMMIT blocks (CAP in practice). |
+| `scripts/chaos/marketplace-outage.ps1` | Kaspi down: retry with jitter, breaker OPEN, dead letter topic, replay. |
+| `scripts/chaos/late-payment.ps1` | payment-service down, the hold expires, the order is cancelled, the late payment is refunded. |
+| `scripts/chaos/consumer-down.ps1` | consumer stopped, Kafka lag grows, after restart it catches up and loses nothing. |
+
+## Load tests
+
+k6 runs in Docker, nothing to install.
 
 ```powershell
-make race MODE=naive      # или: docker run --rm -i --network omnistock_default -v "${PWD}/loadtest:/scripts" grafana/k6 run -e MODE=naive /scripts/pos-race.js
-make race MODE=atomic
-make flash                # 1000 покупателей, 50 единиц товара, через всю сагу
+make race MODE=naive    # till race with lost updates
+make race MODE=atomic   # same race, no overselling
+make flash              # 1000 buyers, 50 items, through the whole saga
 ```
 
-## Сервисы
+## Services
 
-| Сервис | Ответственность | Хранилище | Порт (host) |
+| Service | Job | Storage | Host port |
 |---|---|---|---|
-| **order-service** | приём заказов из всех каналов, оркестратор саги, идемпотентность | PostgreSQL primary `:5441` + streaming replica `:5446` | 8081 |
-| **inventory-service ×2** | товары и остатки, резервирование, gRPC-API, истечение броней (на лидере) | PostgreSQL, 2 шарда `:5443`, `:5444` | 8082, 8083 (gRPC 9191, 9192) |
-| **payment-service** | mock-провайдер платежей, double-entry ledger, refunds | PostgreSQL `:5445` | 8084 |
-| **catalog-service** | CQRS read model: поиск, фильтры, фасеты | MongoDB replica set ×3 `:27021-27023` | 8085 |
-| **channel-sync-service** | выгрузка остатков в маркетплейсы, приём вебхуков Kaspi | stateless (состояние в Kafka) | 8086 |
-| **marketplace-mock** | эмулятор Kaspi/сайта: offers API, сбои, дубли вебхуков | in-memory | 8087 |
-| Kafka ×3 (KRaft) | шина событий | log | 29092-29094 |
-| etcd ×3 | консенсус: выбор лидера, fencing | Raft log | 2379 |
-| **console** | веб-консоль: живой поток Kafka (SSE), OpenAPI, состояние кластера, прокси `/svc/{service}/...` | нет | 8090 |
-| Kafka UI | топики, партиции, consumer lag | нет | 8080 |
+| **order-service** | takes orders from all channels, runs the saga, idempotency | PostgreSQL primary `:5441` + replica `:5446` | 8081 |
+| **inventory-service ×2** | products and stock, reservations, gRPC, expiring holds (leader only) | PostgreSQL, 2 shards `:5443`, `:5444` | 8082, 8083 (gRPC 9191, 9192) |
+| **payment-service** | fake card provider, double-entry ledger, refunds | PostgreSQL `:5445` | 8084 |
+| **catalog-service** | CQRS read model: search, filters, facets | MongoDB replica set ×3 `:27021-27023` | 8085 |
+| **channel-sync-service** | pushes stock to marketplaces, receives Kaspi webhooks | stateless | 8086 |
+| **marketplace-mock** | stand-in for Kaspi and the site: offers API, outages, duplicate webhooks | in memory | 8087 |
+| **console** | web console: live Kafka stream (SSE), OpenAPI, cluster state | none | 8090 |
+| Kafka ×3 (KRaft) | event bus | log | 29092-29094 |
+| etcd ×3 | consensus: leader election, fencing | Raft log | 2379 |
+| Kafka UI | topics, partitions, consumer lag | none | 8080 |
 
-Все сервисы написаны на **Go** (один модуль `omnistock`, общая библиотека в `pkg/`), чтобы весь код читался одинаково и его было легко менять на защите.
+All services are written in **Go**: one module `omnistock`, shared code in `pkg/`.
 
-## Как темы курса реализованы в коде
+## Course topics in the code
 
-| Тема (баллы) | Реализация | Где смотреть |
+| Topic (points) | How it is done | Where to look |
 |---|---|---|
-| **Architecture & Foundations** (10) | database-per-service; синхронно REST (клиенты) и gRPC (цены/наличие), асинхронно Kafka (сага); надёжность (outbox, retries, DLQ), масштабируемость (шарды, партиции, реплики), сопровождаемость (слои, pure state machine, тесты) | `docker-compose.yml`, `services/*/cmd/*/main.go` |
-| **Data models, Query, Storage** (15) | реляционная модель (заказы, остатки, ledger) + JSONB-атрибуты; документная модель в MongoDB (каталог); B-tree composite, GIN `jsonb_path_ops`, partial index, text index, wildcard index; keyset pagination, `GROUP BY ROLLUP`, aggregation pipeline `$facet/$bucket`; `EXPLAIN ANALYZE` через API; Kafka как append-only log и log compaction | `services/*/internal/**/schema.sql`, `services/catalog-service/internal/catalog/catalog.go`, `GET /admin/explain/{name}` |
-| **Encoding & Data Formats** (5) | Protobuf для всех событий и gRPC, JSON на внешнем REST; envelope с `oneof`; эволюция схемы (поле `warehouse` добавлено позже); `buf lint` + `buf breaking` | `proto/`, `tools/encbench`, `pkg/events/compat_test.go`, `make proto-breaking` |
-| **Replication & Partitioning** (10) | PG streaming replication (async/sync), MongoDB replica set, Kafka RF=3; hash-шардинг inventory через 16 виртуальных бакетов; RANGE-партиционирование `stock_movements` по месяцам; Kafka-партиции по ключу | `deploy/postgres/*`, `services/inventory-service/internal/shard/router.go`, `deploy/kafka/create-topics.sh` |
-| **Transactions & Consistency** (15) | ACID + transactional outbox; атомарный условный UPDATE против lost update; `FOR UPDATE`; SERIALIZABLE (SSI) против write skew; deferred constraint trigger; сага с компенсациями вместо 2PC; Idempotency-Key, inbox; read-your-writes по LSN | `services/inventory-service/internal/store/store.go` (`ApplyDelta`), `.../service/pos.go`, `services/payment-service/internal/ledger/ledger.go`, `services/order-service/internal/saga/saga.go` |
-| **Distributed Systems** (10) | таймауты, retry с exponential backoff + jitter, circuit breaker, DLQ, graceful shutdown, health checks, частичные отказы, zombie-лидер и fencing, версии вместо часов | `pkg/retry`, `pkg/breaker`, `services/channel-sync-service`, `scripts/chaos/*` |
-| **Consistency & Consensus** | etcd (Raft) leader election + fencing token; Kafka KRaft; выборы в MongoDB; сильная консистентность остатка vs eventual каталога/маркетплейсов/реплики | `pkg/election/election.go`, `services/inventory-service/cmd/inventory-service/main.go` (`runExpirer`) |
-| **Event-Driven Architecture** (15) | оркестрируемая сага на 4 топиках, at-least-once + идемпотентные consumers, порядок по ключу, compacted-топики как таблицы, DLQ, consumer groups и масштабирование | `pkg/kafkax`, `pkg/outbox`, `pkg/inbox`, `services/*/internal/messaging` |
+| **Architecture** (10) | database per service; sync REST and gRPC, async Kafka; reliability, scalability, maintainability | `docker-compose.yml`, `services/*/cmd/*/main.go` |
+| **Data models, query, storage** (15) | relational model with JSONB attributes; documents in MongoDB; B-tree, GIN, partial, text and wildcard indexes; keyset pagination, `GROUP BY ROLLUP`, `$facet`; `EXPLAIN ANALYZE` over the API | `services/*/internal/**/schema.sql`, `services/catalog-service/internal/catalog/catalog.go` |
+| **Encoding** (5) | Protobuf for events and gRPC, JSON on REST; envelope with `oneof`; schema evolution; `buf breaking` | `proto/`, `tools/encbench`, `pkg/events/compat_test.go` |
+| **Replication and partitioning** (10) | PG streaming replication (async and sync), MongoDB replica set, Kafka RF 3; hash sharding with 16 buckets; monthly RANGE partitions; Kafka partitions by key | `deploy/postgres/*`, `services/inventory-service/internal/shard/router.go` |
+| **Transactions and consistency** (15) | ACID with outbox; atomic conditional UPDATE; `FOR UPDATE`; SERIALIZABLE against write skew; saga instead of 2PC; Idempotency-Key, inbox; read-your-writes by LSN | `services/inventory-service/internal/store/store.go`, `services/payment-service/internal/ledger/ledger.go`, `services/order-service/internal/saga/saga.go` |
+| **Distributed systems** (10) | timeouts, retry with backoff and jitter, circuit breaker, dead letters, graceful shutdown, health checks, zombie leader and fencing, versions instead of clocks | `pkg/retry`, `pkg/breaker`, `services/channel-sync-service`, `scripts/chaos/*` |
+| **Consistency and consensus** | etcd (Raft) leader election with fencing; Kafka KRaft; MongoDB elections; strong stock vs eventual catalog | `pkg/election/election.go`, `runExpirer` in `services/inventory-service/cmd/inventory-service/main.go` |
+| **Event-driven architecture** (15) | orchestrated saga on 4 topics, at-least-once with idempotent consumers, order by key, compacted topics, dead letters, consumer groups | `pkg/kafkax`, `pkg/outbox`, `pkg/inbox`, `services/*/internal/messaging` |
 
-## Измеренные результаты (локально, Docker Desktop)
+## Measured results
 
-| Эксперимент | Результат |
+Local run on Docker Desktop.
+
+| Experiment | Result |
 |---|---|
-| POS, 300 параллельных продаж, остаток 50, `naive` (READ COMMITTED read-modify-write) | продано **300** (перепродажа 250, потерянных обновлений ~285) |
-| то же, `atomic` / `for_update` / `serializable` | продано ровно **50**, инварианты выполнены |
-| Ledger: 20 параллельных списаний по 100 с баланса 1000 | READ COMMITTED: 19 успешных, баланс **−900** (write skew); SERIALIZABLE: 10 успешных, баланс 0, ~100 автоматических повторов |
-| Flash sale: 1000 заказов через всю сагу, остаток 50 | ~950 заказов принято API, **ровно 50 CONFIRMED**, остальные CANCELLED (OUT_OF_STOCK), `available = 0` |
-| Сага end-to-end (заказ → резерв → оплата → подтверждение) | ~0.3 с |
-| Отказ лидера inventory (etcd lease TTL 5 с) | новый лидер через ~3 с |
-| `docker kill` primary MongoDB | новый primary через ~10 с |
-| OrderCreated: JSON vs Protobuf | 379 B vs 185 B (49%), кодирование+декодирование ~2× быстрее |
+| Till: 300 parallel sales, stock 50, `naive` read-modify-write | **300** sold (250 oversold, about 285 lost updates) |
+| Same with `atomic`, `for_update`, `serializable` | exactly **50** sold |
+| Ledger: 20 parallel withdrawals of 100 from 1000 | READ COMMITTED: balance **-900** (write skew); SERIALIZABLE: balance 0 |
+| Flash sale: 1000 orders through the saga, stock 50 | about 950 accepted, **exactly 50 CONFIRMED**, `available = 0` |
+| Saga end to end | about 0.3 s |
+| Inventory leader dies (lease TTL 5 s) | new leader in about 3 s |
+| MongoDB primary killed | new primary in about 10 s |
+| OrderCreated: JSON vs Protobuf | 379 B vs 185 B, about 2× faster |
 
-## Структура репозитория
+## Repository layout
 
 ```
-proto/                       .proto контракты (events, inventory gRPC), baseline для buf breaking
-gen/                         сгенерированный Go-код (buf generate)
-pkg/                         общая библиотека: kafkax, outbox, inbox, election, retry, breaker, pgxx, httpx
+proto/                  .proto contracts and the baseline for buf breaking
+gen/                    generated Go code
+pkg/                    shared code: kafkax, outbox, inbox, election, retry, breaker, pgxx, httpx
 services/
-  order-service/             cmd/ + internal/{saga,service,store,api,messaging,invclient}
-  inventory-service/         cmd/ + internal/{shard,store,service,api,messaging}
-  payment-service/           cmd/ + internal/{ledger,api}
-  catalog-service/           cmd/ + internal/catalog
-  channel-sync-service/      cmd/ + internal/sync
-  marketplace-mock/          cmd/
-  console/                   cmd/ + internal/live (Kafka tail, SSE) + web/static (HTML, JS, openapi.json)
-deploy/                      postgres (репликация), mongo (rs.initiate), kafka (топики)
-loadtest/                    k6: pos-race.js, flash-sale.js
-scripts/                     demo.ps1, seed.ps1, chaos/*.ps1
-tools/encbench/              JSON vs Protobuf + эволюция схемы
-docs/                        architecture.svg/png, CONTRACTS.md, DEFENSE.md
+  order-service/        internal/{saga,service,store,api,messaging,invclient}
+  inventory-service/    internal/{shard,store,service,api,messaging}
+  payment-service/      internal/{ledger,api}
+  catalog-service/      internal/catalog
+  channel-sync-service/ internal/sync
+  marketplace-mock/
+  console/              internal/live (Kafka tail, SSE), web/static (HTML, JS, i18n, openapi.json)
+deploy/                 postgres replication, mongo rs.initiate, kafka topics
+loadtest/               k6: pos-race.js, flash-sale.js
+scripts/                demo.ps1, seed.ps1, chaos/*.ps1
+tools/encbench/         JSON vs Protobuf, schema evolution
+docs/                   architecture, contracts, defense notes
 ```
 
-Схемы баз данных: `services/order-service/internal/store/schema.sql`, `services/inventory-service/internal/store/schema.sql`, `services/payment-service/internal/ledger/schema.sql`, `pkg/outbox/outbox.go` и `pkg/inbox/inbox.go` (общие таблицы), индексы MongoDB в `services/catalog-service/internal/catalog/catalog.go` (`ensureIndexes`).
+Database schemas: `schema.sql` in order, inventory and payment services; shared tables in `pkg/outbox/outbox.go` and `pkg/inbox/inbox.go`; MongoDB indexes in `ensureIndexes` of `services/catalog-service/internal/catalog/catalog.go`.
 
-## Ключевые архитектурные решения
+## Design decisions
 
-1. **Database per service.** Ни один сервис не читает чужую базу, данные между ними идут только событиями или через API. Плата за это: нет межсервисных JOIN и транзакций, поэтому нужна сага.
-2. **Inventory как единственный источник правды по остатку.** Проверка в order-service (по gRPC) оптимистичная, она быстро отсекает заведомо невозможное. Решает атомарный `UPDATE ... WHERE available >= qty` в inventory. Поэтому при flash sale API принимает ~950 заказов, а подтверждается ровно 50.
-3. **Transactional outbox вместо dual write.** Изменение и событие записываются в одной локальной транзакции, а relay публикует их в Kafka. Если Kafka недоступна, событие ждёт и не теряется.
-4. **At-least-once + идемпотентность вместо exactly-once.** Используем kafka-go без транзакций Kafka. Дубликаты гасятся таблицей `inbox`, PK `(order_id, sku)`, PK `payments(order_id)`, версиями в `stock.changes` и Idempotency-Key на входе.
-5. **Сага с оркестрацией, а не 2PC.** 2PC блокирует ресурсы и зависит от координатора. Сага даёт доступность ценой временной неконсистентности (статус PENDING) и требует компенсаций. Логика вынесена в чистую функцию `saga.Decide`, она покрыта тестами.
-6. **Шардинг по хэшу через виртуальные бакеты.** Ровное распределение, а добавление шарда переносит целые бакеты. Минус: запросы не по ключу превращаются в scatter/gather.
-7. **Лидер через etcd + fencing.** Истечением броней занимается ровно один экземпляр. Защита от «зомби-лидера» реализована в базе (`leader_fence`), а не в коде, который может зависнуть.
-8. **CQRS для каталога.** Запись нормализована и шардирована, чтение денормализовано в MongoDB с текстовым поиском и фасетами. Чтение eventually consistent, порядок и дубли гасятся версиями.
+| Decision | Why | Price |
+|---|---|---|
+| Database per service | services deploy, scale and fail on their own | no cross-service JOIN or transaction, so a saga is needed |
+| Inventory is the only source of truth for stock | the gRPC check in order is only a fast filter; one atomic `UPDATE ... WHERE available >= qty` decides | at a flash sale the API accepts more orders than get confirmed |
+| Transactional outbox | the change and its event are saved in one transaction; Kafka down means events wait | a relay process and an extra table |
+| At-least-once plus idempotency | duplicates are absorbed by `inbox`, primary keys, versions and Idempotency-Key | every consumer has to be written with care |
+| Orchestrated saga, not 2PC | no locks held across services, no blocked coordinator | intermediate states are visible; compensations are needed |
+| Hash sharding with virtual buckets | even spread; a new shard takes whole buckets | queries not by SKU go to every shard |
+| etcd leader with fencing | exactly one instance expires holds; the database rejects a zombie leader | one more cluster to run |
+| CQRS catalog in MongoDB | writes stay normalized and sharded; reads get text search and facets | reads are eventually consistent |
+
+## Other documents
+
+| Document | English | Русский | Қазақша |
+|---|---|---|---|
+| Event and API contracts | [CONTRACTS.md](docs/CONTRACTS.md) | [CONTRACTS.ru.md](docs/CONTRACTS.ru.md) | [CONTRACTS.kk.md](docs/CONTRACTS.kk.md) |
+| Defense notes | [DEFENSE.md](docs/DEFENSE.md) | [DEFENSE.ru.md](docs/DEFENSE.ru.md) | [DEFENSE.kk.md](docs/DEFENSE.kk.md) |
+| Architecture diagram | [architecture.svg](docs/architecture.svg) | | |

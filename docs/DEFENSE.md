@@ -1,220 +1,155 @@
-# Шпаргалка к защите
+# Defense notes
 
-## 0. Перед защитой (за 15 минут)
+**English** | [Русский](DEFENSE.ru.md) | [Қазақша](DEFENSE.kk.md)
+
+## Contents
+
+1. [Before the defense](#1-before-the-defense)
+2. [Demo plan, about 12 minutes](#2-demo-plan-about-12-minutes)
+3. [Questions and answers](#3-questions-and-answers)
+4. [Changing code live](#4-changing-code-live)
+5. [Known limits](#5-known-limits)
+
+## 1. Before the defense
+
+Run 15 minutes before:
 
 ```powershell
-docker compose down -v; docker compose up -d --build   # чистый старт
-docker compose ps                                       # всё healthy
+docker compose down -v; docker compose up -d --build   # clean start
+docker compose ps                                       # everything healthy
 pwsh ./scripts/seed.ps1
 ```
-Открыть вкладки: веб-консоль http://localhost:8090 (главный экран показа), Kafka UI http://localhost:8080, `docs/architecture.png`, терминал с `docker compose logs -f order-service inventory-1 inventory-2 payment-service`.
 
-Все шаги ниже можно показывать и через консоль: вкладка «Поток» (сага, компенсация, дубли Kaspi, распродажа, сбой Kaspi и DLQ), «API» (любой эндпоинт с объяснением и событиями Kafka после запроса), «Кластер» (брокеры, лидер и fencing, реплики, шарды). Скрипты `demo.ps1` и `chaos/*.ps1` остаются запасным вариантом и нужны для отказов, которые делаются через `docker stop`.
+Open:
 
-## 1. План показа (~12 минут)
+| Tab | Address |
+|---|---|
+| Web console (main screen) | http://localhost:8090 |
+| Kafka UI (consumer groups, lag) | http://localhost:8080 |
+| Diagram | `docs/architecture.png` |
+| Logs | `docker compose logs -f order-service inventory-1 inventory-2 payment-service` |
 
-| # | Что | Команда |
+The project is solo, so you answer for all of the code. Walk through every step below once before the defense.
+
+## 2. Demo plan, about 12 minutes
+
+| # | What to show | Where |
 |---|---|---|
-| 1 | Бизнес-задача + диаграмма (database per service, sync vs async) | `docs/architecture.png` |
-| 2 | Happy path саги, логи `[PRODUCED]`/`[CONSUMED]`/`[SAGA]`, Kafka UI | `demo.ps1` шаг 2 |
-| 3 | Идемпотентность (Idempotency-Key, 5 дублей вебхука → 1 заказ) | шаг 3 |
-| 4 | Компенсация (платёж отклонён → бронь снята) | шаг 4 |
-| 5 | Изоляция: naive продаёт 300 из 50, atomic/serializable ровно 50 | шаг 5 |
-| 6 | Write skew в ledger, SERIALIZABLE | шаг 6 |
-| 7 | Flash sale 1000 → 50 | шаг 7 |
-| 8 | Репликация + read-your-writes | `chaos/replica-lag.ps1` |
-| 9 | Шарды, партиции, EXPLAIN | шаг 9 |
-| 10 | Protobuf, эволюция схемы | шаг 10 |
-| 11 | Отказы: брокер Kafka, лидер + fencing | `chaos/kafka-broker-down.ps1`, `chaos/leader-failover.ps1` |
+| 1 | Business problem, diagram: database per service, sync vs async | `docs/architecture.png`, console Live flow |
+| 2 | Saga happy path: 7 events move across the diagram, steps with timing | Live flow, **Place order** |
+| 3 | Idempotency: Kaspi sends one webhook 5 times, 1 order is created | Live flow, **Kaspi order sent 5 times** |
+| 4 | Compensation: card declined, hold released | Live flow, **Order with a declined card** |
+| 5 | No overselling: 30 buyers, confirmed never exceeds stock | Live flow, **Flash sale** |
+| 6 | Isolation: naive sells 300 of 50, atomic and serializable exactly 50 | `demo.ps1` step 5 or API `POST /pos/sales` |
+| 7 | Write skew in the ledger, SERIALIZABLE | API `POST /admin/write-skew-demo` |
+| 8 | Replication and read-your-writes | API `GET /orders/{id}` with `consistency`, `chaos/replica-lag.ps1` |
+| 9 | Shards, partitions, EXPLAIN | Cluster (shard map), API `GET /admin/explain/{name}` |
+| 10 | Protobuf and schema evolution | `go run ./tools/encbench` |
+| 11 | Failures: Kafka broker, leader with fencing, Kaspi outage | `docker stop kafka-2` and Cluster; Cluster **Freeze the leader**; Live flow **Take Kaspi down** |
 
-Проект делался соло: на защите вы отвечаете за весь код. Перед защитой прогоните каждый шаг сами хотя бы один раз и откройте файлы, на которые ссылается шпаргалка.
+The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fails.
 
----
+## 3. Questions and answers
 
-## 2. Вопросы и ответы по темам
+### Architecture (10)
 
-### Архитектура и основы (10)
+| Question | Answer | Code |
+|---|---|---|
+| Why so many services? | Split by business capability and load profile. Orders: many writes, history, idempotency. Stock: hot rows, so sharding. Payments: money, strict isolation. Catalog: reads and search. Integrations: unreliable outside APIs. Each has its own database, so each deploys, scales and fails alone. | `docker-compose.yml` |
+| When sync, when async? | Sync only for what the user waits for: REST from the client, gRPC `GetProducts` for prices. Everything that can wait and must survive a crash goes async: hold, payment, projections. With payment-service down, orders are still accepted. | `chaos/late-payment.ps1` |
+| Reliability, scalability, maintainability? | Reliability: outbox, at-least-once with idempotency, retries, breaker, dead letters, replication, CHECK constraints, `audit` endpoints. Scalability: inventory shards, 6 partitions per topic, read replica, CQRS. Maintainability: one language, layers `api/service/store/messaging`, saga as a pure function with tests, contracts in `.proto`. | |
 
-**Зачем столько сервисов? Почему такие границы?**
-Границы проведены по бизнес-способностям и по профилю нагрузки. Заказы: много записей, нужна история и идемпотентность. Склад: жёсткая конкуренция за одну строку, поэтому шардирование. Платежи: деньги, строгая изоляция. Каталог: много чтения и поиска. Интеграции: работа с ненадёжными внешними API. У каждого своя БД (database per service): сервисы деплоятся, масштабируются и падают независимо.
+### Data models, query, storage (15)
 
-**Когда sync, когда async?**
-Синхронно делаем то, что нужно для ответа пользователю: REST от клиента и gRPC `GetProducts` за ценой. Асинхронно делаем всё, что может подождать и должно пережить падение участника: резерв, оплата, проекции. Если payment-service лежит, заказы всё равно принимаются (см. `chaos/late-payment.ps1`).
+| Question | Answer | Code |
+|---|---|---|
+| Why PostgreSQL and MongoDB? | Orders, stock and money are relational data with invariants and transactions. The catalog is one document per product with different attributes per category, text search and facets. On the write side attributes live in JSONB: a document inside a row. | `schema.sql`, `catalog.go` |
+| Which indexes and why? | `orders(status, created_at DESC, id)`: composite B-tree, reads n rows without sorting. `reservations(expires_at) WHERE status='ACTIVE'`: partial, only active holds. `products USING GIN (attributes jsonb_path_ops)` for `@>`. `outbox(id) WHERE published_at IS NULL`: tiny, only unsent rows. MongoDB: text, compound `(category, priceKzt)`, wildcard `attributes.$**`. | `GET /admin/explain/expiry?noseqscan=1` |
+| Why a seq scan in EXPLAIN? | The table fits in one page, so seq scan is cheaper. `noseqscan=1` shows the index the planner would take on big data. | |
+| B-tree vs LSM? | PostgreSQL and WiredTiger use B-trees: update in place, fast reads, page write amplification. LSM (Cassandra, RocksDB) writes to a memtable and SSTables and compacts later: faster writes, slower reads. Kafka is an append-only log; a compacted topic behaves like "last value per key". | |
+| Why keyset pagination? | `OFFSET 100000` reads and throws away 100 000 rows. `WHERE (created_at, id) < cursor` jumps through the index, page 1000 costs as much as page 1. | `GET /orders` |
+| Partitioned table? | `stock_movements` is `PARTITION BY RANGE (created_at)`, one partition per month plus DEFAULT. Time filters touch one partition (pruning). An old month goes away with `DROP PARTITION` instantly. | `GET /products/{sku}/movements` |
 
-**Надёжность / масштабируемость / сопровождаемость (три цели из DDIA)?**
-- Надёжность: outbox, at-least-once + идемпотентность, retries, circuit breaker, DLQ, репликация, CHECK-констрейнты, инварианты проверяются эндпоинтами `audit`.
-- Масштабируемость: шарды inventory, 6 партиций на топик (до 6 consumers в группе), реплика для чтений, CQRS.
-- Сопровождаемость: один язык, слои `api/service/store/messaging`, сага в виде чистой функции с тестами, контракты в `.proto`.
+### Encoding (5)
 
-### Модели данных, запросы, хранение (15)
+| Question | Answer | Code |
+|---|---|---|
+| Why Protobuf and not JSON? | Binary: no field names on the wire, only tags and varints. 185 bytes vs 379, about 2× faster. The schema is in `.proto`, code is generated, `buf breaking` checks compatibility. REST stays JSON for people and browsers. | `go run ./tools/encbench` |
+| How does the schema change without downtime? | Only new fields with new tags. Old code skips unknown fields (forward), new code sees defaults in old messages (backward). Tags are never reused, types never change. A new event is a new `oneof` variant. | `pkg/events/compat_test.go` |
+| Avro and Schema Registry? | Avro data has no tags, so the reader needs the writer schema from a registry. Protobuf carries tags, so no registry is needed; compatibility is checked by `buf breaking` at build time. | `proto/baseline.binpb` |
 
-**Почему PostgreSQL и MongoDB?**
-Заказы, остатки и деньги дают реляционные данные с инвариантами, внешними ключами и транзакциями, поэтому PostgreSQL. Каталог представляет собой документ на товар с разными атрибутами для разных категорий, полнотекстовый поиск и фасеты, поэтому MongoDB (schema-on-read, денормализация). Атрибуты товара на стороне записи лежат в JSONB: «документ внутри реляционной строки».
+### Replication and partitioning (10)
 
-**Какие индексы и почему?** (`schema.sql`)
-- `orders (status, created_at DESC, id)`: composite B-tree под `WHERE status=? ORDER BY created_at DESC LIMIT n`. Читаем n записей индекса без сортировки.
-- `reservations (expires_at) WHERE status='ACTIVE'`: **partial index**. Expirer смотрит только активные брони, а 99% строк (COMMITTED/RELEASED) в индекс не попадают.
-- `products USING GIN (attributes jsonb_path_ops)`: для `attributes @> '{"color":"black"}'`.
-- `outbox (id) WHERE published_at IS NULL`: крошечный индекс только для неотправленных.
-- Mongo: text index (name×3, category), compound `(category, priceKzt)`, wildcard `attributes.$**`.
-- Показать: `GET :8082/admin/explain/expiry?noseqscan=1`. На маленькой таблице планировщик честно выбирает seq scan (вся таблица в одной странице), `noseqscan=1` показывает, какой индекс он взял бы на больших объёмах.
+| Question | Answer | Code |
+|---|---|---|
+| How are orders replicated? | Physical streaming replication: the replica did `pg_basebackup`, then replays the WAL stream (hot standby, read only). Slot `replica_1` keeps WAL until the replica has it. Async by default; `chaos/sync-replication.ps1` turns on `synchronous_standby_names` and a dead replica blocks COMMIT (C over A). | `deploy/postgres/*` |
+| How do you live with replica lag? | Lists and stats read from the replica (eventual). Your own fresh order uses read-your-writes: the API returns `X-Write-LSN`, the read compares it with `pg_last_wal_replay_lsn()` and falls back to the primary if the replica is behind. | `chaos/replica-lag.ps1` |
+| How is inventory sharded? | `fnv32a(sku) % 16` gives a bucket, the bucket map gives the shard. Hashing spreads evenly. Buckets make resharding cheap: whole buckets move, not every key. Price: queries not by SKU go to all shards (scatter/gather). | `internal/shard/router.go` |
+| An order with items on two shards? | No transaction spans two shards. One transaction per shard, in shard order. If the second fails, holds on the first are released (compensation). | `service.Reserve` |
+| Kafka partitions and replicas? | 6 partitions per topic, each on 3 brokers, leaders spread. Key `order_id` keeps all events of an order in one partition, in order. A consumer group splits partitions between instances. | Cluster tab |
 
-**B-tree vs LSM?**
-PostgreSQL и MongoDB (WiredTiger) используют B-tree: обновление на месте, быстрое чтение, write amplification на страницах. LSM (Cassandra, RocksDB) сначала пишет в memtable/SSTable, а compaction делается позже: запись быстрее, чтение дороже. Kafka по устройству ещё проще: append-only сегментированный лог, чтение по offset. Compacted-топик `stock.changes` ведёт себя как таблица «последнее значение по ключу», почти как LSM после compaction.
+### Transactions and consistency (15)
 
-**Keyset pagination вместо OFFSET?**
-`OFFSET 100000` читает и выбрасывает 100 000 строк. `WHERE (created_at,id) < (cursor)` сразу прыгает по индексу в нужное место, и страница 1000 стоит столько же, сколько первая.
+| Question | Answer | Code |
+|---|---|---|
+| How is overselling impossible? | One atomic conditional UPDATE: `UPDATE stock SET available = available - $q, reserved = reserved + $q, version = version + 1 WHERE sku = $1 AND available - $q >= 0`. The row lock queues buyers, WHERE is checked on the latest committed row, 0 rows updated means not enough stock. `CHECK (available >= 0)` is the last guard. | `store.ApplyDelta` |
+| Show a lost update. | Mode `naive`: SELECT, check in Go, `UPDATE SET available = <read - 1>`. Two transactions read 5, both write 4, one sale is lost. Result: 300 sales from stock 50. | `demo.ps1` step 5 |
+| Your 3 correct modes? | `atomic`: condition inside UPDATE, fastest. `for_update`: pessimistic lock, others wait. `serializable`: SSI aborts one transaction with `40001`, we retry. | `service/pos.go`, `pgxx.Serializable` |
+| Write skew, why not FOR UPDATE? | Balance is `SUM(amount)` over many rows; there is no single row to lock. Two transactions read 1000, each inserts -800 into a new row, both commit: -600. Only SERIALIZABLE catches it. | `POST /admin/write-skew-demo` |
+| Double-entry ledger? | Money is never a mutable field. Each operation is entries that sum to 0. A deferred constraint trigger checks it at COMMIT. | `GET /ledger/audit` |
+| Why a transactional outbox? | "Write to DB, then send to Kafka" is not atomic: a crash in between splits the services forever. The event goes into `outbox` in the same transaction; the relay reads with `FOR UPDATE SKIP LOCKED` and publishes. Kafka down means events wait. | `pkg/outbox` |
+| Why a saga and not 2PC? | 2PC holds locks until the coordinator decides; a dead coordinator blocks everyone. A saga runs local transactions and compensates on failure. Price: intermediate states are visible; holds with TTL act as a semantic lock. | `saga.go` |
+| Consistency per data? | Stock: strong (one row, atomic UPDATE). Order status: strong on the primary, eventual on the replica with read-your-writes on demand. Catalog and marketplaces: eventual, ordered by `stock.version`. | Cluster, stock table |
+| Duplicates or wrong order? | Duplicates: inbox, primary keys, allowed status changes. Order inside one order is kept by the partition key; across topics `saga.Decide` ignores impossible transitions and projections apply only newer versions. | `saga.Decide` |
 
-**Партиционирование таблицы `stock_movements`?**
-`PARTITION BY RANGE (created_at)`, по партиции на месяц, плюс DEFAULT. Запрос с фильтром по времени трогает только нужную партицию (partition pruning, в EXPLAIN видно `Subplans Removed`). Старый месяц удаляется через `DROP/DETACH PARTITION` мгновенно, без огромного DELETE и vacuum.
+### Distributed systems (10)
 
-### Кодирование (5)
+| Question | Answer | Code |
+|---|---|---|
+| Which failures are handled? | Kafka broker, two brokers, inventory leader, frozen leader, MongoDB primary, replica lag and loss, payment-service down, Kaspi down, consumer down. Each has a script. | `scripts/chaos/*` |
+| Timeouts, retries, jitter, breaker? | Every call has a timeout (gRPC 1 s per try, then the other instance). Retry with exponential backoff and full jitter, so 1000 clients do not retry in the same second. Breaker: after 5 failures calls to Kaspi fail at once, after 10 s one test call (half-open). Undelivered updates go to the dead letter topic, `POST /admin/dlq/replay` resends. | `pkg/retry`, `pkg/breaker` |
+| Why versions and not timestamps? | Clocks drift and NTP can move them back, so "latest by time" is unsafe. The stock row has a monotonic `version` bumped by the database in the same transaction. | |
+| Idempotent incoming requests? | A client retries when it gets no answer (timeout is not failure). `Idempotency-Key` and a body hash are saved with the order in one transaction. A retry returns the same order; same key with another body gives 422. | `idempotency_keys` |
 
-**Почему Protobuf, а не JSON?**
-Бинарный формат: на проводе нет имён полей, только тег `(field_number << 3) | wire_type`, а числа идут как varint. Получается 185 байт против 379 у JSON, и в ~2 раза быстрее (`go run ./tools/encbench`). Есть схема в `.proto`, код генерируется, а контракт проверяется компилятором и `buf breaking`. Снаружи (REST) оставили JSON: его удобно читать человеку и браузеру.
+### Consistency and consensus
 
-**Как меняется схема без остановки системы?**
-Только новые поля с новыми тегами. Старый код пропускает неизвестное поле и даже сохраняет его при пересериализации (forward). Новый код в старых сообщениях видит значение по умолчанию (backward). Тег никогда не переиспользуется, тип поля не меняется. Новое событие добавляется новым вариантом `oneof`. Доказательство: `pkg/events/compat_test.go`, третья часть `encbench`.
+| Question | Answer | Code |
+|---|---|---|
+| Why etcd if there is PostgreSQL? | The hold expirer must run on exactly one instance. That is leader election, a consensus problem. etcd runs Raft: a write counts when a majority (2 of 3) has it; without a majority it refuses to write (CP). | `pkg/election` |
+| How does the election work? | Each candidate creates a key with a lease (TTL 5 s). The key with the lowest revision leads and keeps the lease alive. If it dies, the lease expires and the next candidate leads. | `election.go` |
+| Why a fencing token? | A leader can freeze (GC, VM pause), lose its lease and not know it. Woken up, it would write as leader. The token is the leader key revision. Every write does `UPDATE leader_fence SET token=$t WHERE token <= $t`; 0 rows means a newer leader exists, so it rolls back. The check lives in the database, not in the frozen code. | Cluster, **Freeze the leader** |
+| Where else is consensus? | Kafka KRaft controllers (Raft). MongoDB primary elections, `writeConcern: majority`. Kafka ISR with `unclean.leader.election=false`. | |
+| CAP and PACELC here? | Kafka with 2 brokers down refuses writes (C over A), but order-service stays up thanks to the outbox. Sync PG replication: C over A. Async: A and low latency, may lose the last commits. Catalog and marketplaces: A and L, eventual consistency. | |
 
-**Avro / Schema Registry?**
-Avro не хранит теги в данных, поэтому читателю нужна схема писателя (её даёт Schema Registry). Protobuf самоописывается тегами, и registry не обязателен. Совместимость мы проверяем `buf breaking` против `proto/baseline.binpb` на этапе сборки.
+### Event-driven (15)
 
-### Репликация и партиционирование (10)
+| Question | Answer | Code |
+|---|---|---|
+| Orchestration or choreography? | Orchestration for the saga: order-service knows the whole flow, logic is in one tested place. Choreography for projections: inventory publishes `stock.changes` and does not know who listens. | `saga.go` |
+| Commands vs events? | `payment.commands` are commands ("charge this"), one receiver. `*.events` are facts ("payment went through"), any number of subscribers. | |
+| Exactly-once? | Exactly-once delivery does not exist across systems. At-least-once plus idempotent processing gives effectively-once. Kafka transactions would need a client like franz-go, and side effects in an outside DB still need idempotency. | |
+| Log compaction? | `stock.changes` and `product.catalog` keep at least the last record per key. A new service can read the topic from the start and rebuild the state of every product. | |
+| Scaling consumers? | 6 partitions mean up to 6 active consumers per group. Inventory runs 2 instances. Visible in Kafka UI, Consumers. | |
 
-**Как работает репликация заказов?**
-Физическая потоковая репликация PostgreSQL: реплика сделала `pg_basebackup`, потом получает поток WAL и применяет его (hot standby, только чтение). Слот репликации `replica_1` не даёт primary удалить WAL, пока реплика его не получила. По умолчанию репликация асинхронная. Скрипт `chaos/sync-replication.ps1` включает `synchronous_standby_names`: COMMIT ждёт реплику, и если реплика упала, запись блокируется (выбор C вместо A).
+## 4. Changing code live
 
-**Лаг реплики, как с ним живём?**
-Списки и статистику читаем с реплики (eventual). Свой только что созданный заказ читаем по read-your-writes: API вернул `X-Write-LSN`, при чтении сравниваем с `pg_last_wal_replay_lsn()` реплики и, если она отстала, читаем с primary. Показ: `chaos/replica-lag.ps1`.
+| Task | Steps |
+|---|---|
+| Change the hold TTL | `docker-compose.yml`, `HOLD_TTL: 30s`, then `docker compose up -d inventory-1 inventory-2` |
+| Add a field to an event, for example `OrderCreated.promo_code` | 1) `events.proto`: `string promo_code = 5;` (new tag). 2) `make proto`, then `make proto-breaking` must pass. 3) Fill it in `services/order-service/internal/service/service.go`. 4) `docker compose up -d --build order-service`. Old consumers keep working. |
+| Show a breaking change being caught | Change an existing tag, for example `total_kzt = 4` to `6`. `buf breaking` exits with 100. Needs `$HOME/go/bin` in `PATH`. |
+| Add a saga rule | `saga.Decide` in `services/order-service/internal/saga/saga.go`, a test in `saga_test.go`, `go test ./services/order-service/...` |
+| Add a third shard | New `inventory-shard-2` in compose and a third URL in `SHARD_URLS`. Buckets become 0-5, 6-10, 11-15. Data does not move: buckets 6-7 and 11-15 change shard and their products become "not found". Show only on a clean stack (`down -v`, `up`, `seed.ps1`). |
+| Make replication synchronous for good | `order-db-primary`: add `-c synchronous_standby_names=replica_1` |
+| Change catalog read preference | `READ_PREFERENCE: primary` for catalog-service: strict reads, all load on the primary |
+| Change partition count | `deploy/kafka/create-topics.sh`. You can only increase it, and the key to partition mapping changes. |
 
-**Шардирование inventory?**
-`fnv32a(sku) % 16` даёт бакет, карта бакетов даёт шард (0-7 → shard-0, 8-15 → shard-1). Хэш распределяет ровно, без hot spots, которые были бы при разбиении по диапазону имени. Виртуальные бакеты нужны для решардинга: при добавлении шарда переезжают целые бакеты, а не перехэшируется каждый ключ, как при `hash % N`. Минус: запросы не по sku идут на все шарды (scatter/gather, `GET /products?attr=brand:Apple`). Код: `internal/shard/router.go` + тест равномерности.
+## 5. Known limits
 
-**Заказ с товарами на разных шардах?**
-Одной транзакции на два шарда нет. Делаем по транзакции на шард по возрастанию номера шарда. Если на втором шарде товара нет, брони на первом снимаются (компенсация), а на проблемном шарде пишется маркер REJECTED вместе с событием о неудаче. Код: `service.Reserve`.
-
-**Kafka: партиции и реплики?**
-6 партиций на топик, каждая лежит на 3 брокерах, лидеры раскиданы по брокерам. Ключ `order_id` значит, что все события заказа в одной партиции и в порядке. Consumer group делит партиции между экземплярами, поэтому inventory-1 и inventory-2 читают параллельно.
-
-### Транзакции и консистентность (15)
-
-**Как вы гарантируете, что не будет перепродажи?**
-Один атомарный условный UPDATE (`store.ApplyDelta`):
-```sql
-UPDATE stock SET available = available - $q, reserved = reserved + $q, version = version + 1
-WHERE sku = $1 AND available - $q >= 0
-```
-UPDATE берёт row lock, и конкурирующие покупатели одного sku выстраиваются в очередь. WHERE перепроверяется на последней закоммиченной версии строки, поэтому read-modify-write в приложении нет. Если обновлено 0 строк, товара не хватает. Плюс `CHECK (available >= 0)` как последняя защита.
-
-**Покажите lost update.**
-`demo.ps1` шаг 5, режим `naive`: SELECT, проверка в Go, `UPDATE SET available = <прочитанное - 1>`. Две транзакции читают 5, обе пишут 4, и одна продажа теряется из счётчика. Итог: 300 строк продаж при остатке 50.
-
-**Чем отличаются ваши 3 правильных способа?**
-- `atomic`: условие внутри UPDATE. Самый быстрый, одна команда.
-- `for_update`: пессимистическая блокировка `SELECT ... FOR UPDATE`, остальные ждут.
-- `serializable`: оптимистический подход, SSI в PostgreSQL отслеживает зависимости чтение→запись и откатывает одну из транзакций с `40001`, а мы повторяем (`pgxx.Serializable`).
-
-**Write skew, почему не спасает FOR UPDATE?**
-Баланс в ledger считается как `SUM(amount)` по многим строкам, и одной строки, которую можно заблокировать, нет. Две транзакции читают баланс 1000, каждая вставляет −800 в разные новые строки, обе коммитятся, и итог −600. Это write skew (фантом). Его ловит только SERIALIZABLE. Демо: `POST :8084/admin/write-skew-demo`.
-
-**Double-entry ledger?**
-Деньги не хранятся изменяемым полем. Каждая операция состоит из проводок с суммой 0 (сколько ушло с одного счёта, столько пришло на другой). Это проверяет сама БД: deferred constraint trigger на COMMIT. `GET :8084/ledger/audit` проверяет, что сумма всех проводок равна 0.
-
-**Transactional outbox: зачем?**
-Dual write («записал в БД, потом отправил в Kafka») не атомарен: упали между шагами, и сервисы разошлись навсегда. Мы пишем событие в таблицу `outbox` в той же транзакции. Relay читает `FOR UPDATE SKIP LOCKED`, публикует и помечает отправленным. Kafka лежит, события ждут, и ничего не теряется (`chaos/kafka-broker-down.ps1`).
-
-**Почему сага, а не 2PC?**
-2PC держит блокировки, пока не придёт решение координатора. Если координатор упал, участники заблокированы (blocking protocol), и все участники должны поддерживать XA. Сага: каждый шаг выполняется локальной транзакцией, при неудаче выполняются компенсации. Цена: промежуточные состояния видны (PENDING, STOCK_RESERVED), то есть нет изоляции между сагами. Против этого у нас брони с TTL (semantic lock).
-
-**Гарантии консистентности по данным?**
-- Остаток: сильная (одна строка, атомарный UPDATE, primary шарда).
-- Статус заказа на primary: линеаризуемо для одной строки. На реплике eventual, с опцией read-your-writes.
-- Каталог в Mongo и офферы в маркетплейсах: eventual. Порядок и дубли гасятся версией `stock.version`.
-
-**Что если сообщение придёт дважды / не по порядку?**
-Дважды: inbox, PK, условные переходы статусов. Не по порядку: внутри заказа порядок гарантирует ключ партиции. Между разными топиками порядок не гарантирован, поэтому `saga.Decide` игнорирует невозможные переходы, а проекции применяют только более новую версию.
-
-### Распределённые системы (10)
-
-**Какие отказы вы обрабатываете?** (у каждого есть скрипт)
-Падение брокера Kafka, двух брокеров, лидера inventory, зависание лидера (zombie), падение primary MongoDB, лаг и падение реплики PostgreSQL, недоступность payment-service, недоступность внешнего API (Kaspi), падение consumer'а.
-
-**Timeouts, retries, jitter, circuit breaker?**
-Все HTTP-клиенты и gRPC-вызовы с таймаутом (gRPC 1 с на попытку с переключением на другой экземпляр). Retry с exponential backoff и full jitter (`pkg/retry`): без jitter 1000 клиентов повторяют в одну и ту же секунду (thundering herd). Circuit breaker (`pkg/breaker`): после 5 ошибок подряд запросы к Kaspi сразу получают отказ, через 10 с пробуем один запрос (half-open). Не доставленное уходит в DLQ, а `POST /admin/dlq/replay` переотправляет.
-
-**Почему версии, а не timestamps?**
-Часы на разных машинах расходятся (clock skew), NTP может переводить их назад, поэтому «последний по времени» ненадёжен. У нас монотонный `version` на строке остатка, его увеличивает БД в той же транзакции.
-
-**Идемпотентность входящих запросов?**
-Клиент или Kaspi повторяют запрос, если не получили ответ (таймаут ≠ неудача). Ключ `Idempotency-Key` + hash тела хранятся в `idempotency_keys` в той же транзакции, что и заказ. Повтор возвращает тот же заказ, а тот же ключ с другим телом даёт 422.
-
-### Консистентность и консенсус
-
-**Зачем etcd, если есть PostgreSQL?**
-Нужно, чтобы expirer броней и outbox relay inventory работали ровно на одном экземпляре. Это выбор лидера, то есть задача консенсуса. etcd реализует Raft: запись зафиксирована, когда её подтвердило большинство (2 из 3). Без большинства etcd отказывается писать, а не расходится (CP).
-
-**Как устроены выборы?** (`pkg/election`)
-Каждый кандидат создаёт ключ с lease (TTL 5 с) под общим префиксом. Лидером считается ключ с наименьшей ревизией. Лидер продлевает lease (keep-alive). Если он умер, lease истекает, ключ удаляется, и лидером становится следующий кандидат.
-
-**Fencing token, зачем?**
-Лидер может «замереть» (GC, пауза VM), потерять lease и не знать об этом. Проснувшись, он запишет как лидер, и получится два лидера одновременно. Токен равен ревизии ключа лидера в etcd, она растёт с каждым новым лидером. Каждая запись expirer'а делает `UPDATE leader_fence SET token=$t WHERE token <= $t`. Если строк обновлено 0, есть лидер новее, и транзакция откатывается. Проверка в хранилище, а не в коде, который мог зависнуть. Демо: `chaos/leader-failover.ps1`, часть B.
-
-**Где ещё консенсус в системе?**
-Kafka KRaft: 3 контроллера выбирают активного по Raft и хранят метаданные кластера. MongoDB replica set: выборы primary (протокол на основе Raft), writeConcern majority защищает от отката записи. ISR в Kafka: в лидеры партиции выбираются только синхронные реплики (`unclean.leader.election=false`).
-
-**CAP / PACELC на примерах проекта?**
-- Kafka при 2 упавших брокерах отказывает в записи: C вместо A. Но order-service остаётся доступен благодаря outbox.
-- Синхронная репликация PG: C вместо A при падении реплики. Асинхронная: A и низкая латентность (L) ценой возможной потери последних транзакций при падении primary.
-- Каталог и маркетплейсы: A и L ценой eventual consistency.
-
-### Event-Driven (15)
-
-**Оркестрация или хореография?**
-Оркестрация: order-service знает весь процесс и решает, какой следующий шаг или какая компенсация. Плюс: логика в одном месте (`saga.go`), её легко тестировать и объяснять. Минус: центральный сервис. Для проекций (каталог, маркетплейсы) используем хореографию: inventory публикует `stock.changes` и не знает, кто его слушает.
-
-**Команды vs события?**
-`payment.commands` содержит команды («сделай оплату»), у них один адресат. `*.events` содержат факты («оплата прошла»), подписчиков может быть сколько угодно.
-
-**Exactly-once?**
-Exactly-once *доставки* в распределённой системе нет. Мы даём at-least-once и идемпотентную *обработку*, что в сумме даёт effectively-once. Kafka transactions (exactly-once read-process-write) потребовали бы клиента с их поддержкой (franz-go), а побочные эффекты во внешней БД всё равно нужно делать идемпотентными.
-
-**Log compaction?**
-`stock.changes` и `product.catalog` компактируются: Kafka хранит минимум последнюю запись по каждому ключу всегда. Новый сервис (например, поиск) может с нуля прочитать топик и восстановить состояние всех товаров.
-
-**Масштабирование consumers?**
-Партиций 6, поэтому до 6 активных consumers в группе. Inventory запущен в 2 экземплярах по 3 читателя. Видно в Kafka UI → Consumers.
-
----
-
-## 3. Если попросят изменить код на месте
-
-**Поменять TTL брони** → `docker-compose.yml`, `HOLD_TTL: 30s`, затем `docker compose up -d inventory-1 inventory-2`.
-
-**Добавить поле в событие** (например `OrderCreated.promo_code`):
-1. `proto/omnistock/events/v1/events.proto`: `string promo_code = 5;` (новый тег!).
-2. `buf generate` (или `make proto`), затем `make proto-breaking` (должно пройти).
-3. Заполнить в `services/order-service/internal/service/service.go` (`OrderCreated{...}`).
-4. Пересобрать сервис: `docker compose up -d --build order-service`. Старые consumers (inventory) работают без изменений, это и есть демонстрация совместимости.
-5. Обратная проверка (проверено, рекомендую показать): поменять тег у существующего поля, например `total_kzt = 4` → `6`. `buf breaking` падает с exit 100 и пишет «changed type / changed name». Именно так ловится несовместимое изменение до деплоя.
-
-Перед защитой отрепетируйте это руками. Без `$HOME/go/bin` в `PATH` команды `buf` и `protoc-gen-go` не найдутся.
-
-**Добавить новый шаг или правило в сагу**: `services/order-service/internal/saga/saga.go`, функция `Decide`, плюс тест в `saga_test.go`, затем `go test ./services/order-service/...`.
-
-**Добавить третий шард**: новый контейнер `inventory-shard-2` в compose и третий URL в `SHARD_URLS`. Роутер разнесёт бакеты как 0-5/6-10/11-15. **Важно:** данные автоматически не переезжают. Бакеты 6-7 переходят с shard-0 на shard-1, а 11-15 с shard-1 на shard-2, поэтому уже созданные товары из этих бакетов станут «не найдены». Показывать только на чистом стеке: `docker compose down -v`, `up`, затем `seed.ps1`. В production сначала мигрировали бы данные переезжающих бакетов (двойная запись или копирование + переключение карты).
-
-**Сделать репликацию синхронной навсегда**: в `docker-compose.yml` у `order-db-primary` добавить `-c synchronous_standby_names=replica_1`.
-
-**Изменить read preference каталога**: `READ_PREFERENCE: primary` у catalog-service. Чтение станет строгим, но вся нагрузка ляжет на primary.
-
-**Поменять число партиций**: `deploy/kafka/create-topics.sh`. Увеличить можно (`kafka-topics --alter --partitions`), уменьшить нельзя. При увеличении меняется соответствие key→partition.
-
----
-
-## 4. Честные ограничения (что сделали бы в production)
-
-- Kafka producer без idempotence/transactions (kafka-go). Дубли гасим на consumer'ах.
-- Нет автоматического failover primary PostgreSQL (в production это Patroni + etcd, у нас реплика промоутится руками: `pg_ctl promote`).
-- Решардинг без автоматической миграции данных.
-- Аутентификация и TLS опущены, это учебный стенд.
-- Метрики и трейсинг (Prometheus/OpenTelemetry) не подключены, наблюдаемость через структурные JSON-логи и admin-эндпоинты.
+| Limit | What production would use |
+|---|---|
+| Kafka producer without idempotence or transactions (kafka-go) | duplicates are absorbed by consumers today; franz-go with transactions later |
+| No automatic PostgreSQL failover | Patroni with etcd; here `pg_ctl promote` by hand |
+| Resharding without data migration | double writes or copy and switch the bucket map |
+| No authentication or TLS | it is a lab stand |
+| No metrics or tracing | Prometheus and OpenTelemetry; today JSON logs and admin endpoints |
