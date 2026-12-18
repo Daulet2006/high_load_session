@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Synchronous vs asynchronous replication (CAP in practice).
 # In sync mode a COMMIT returns only after the replica confirmed the WAL: no
 # data loss on primary failure, but if the replica is down, writes BLOCK.

@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Timeouts in a saga. payment-service is down, so the stock hold (TTL 30s)
 # expires and the order is cancelled. When payment-service comes back it
 # processes the queued command from Kafka and charges the customer; the saga

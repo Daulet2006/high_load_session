@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # MongoDB replica set: the primary is killed, the two secondaries hold an election
 # (majority 2 of 3) and one becomes primary. writeConcern=majority means no
 # acknowledged write is lost.

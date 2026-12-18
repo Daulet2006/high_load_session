@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Replication lag and read-your-writes. The replica is told to apply WAL 5 seconds
 # late (recovery_min_apply_delay), which makes the normally ~1ms lag visible.
 param([switch]$NoPause, [string]$Delay = '5s')

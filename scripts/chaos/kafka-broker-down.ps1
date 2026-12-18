@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Kafka replication: RF=3, min.insync.replicas=2, producer acks=all.
 #   1 broker down  -> partitions elect new leaders from the ISR, the system keeps working
 #   2 brokers down -> writes refused (NOT_ENOUGH_REPLICAS): Kafka chooses consistency over

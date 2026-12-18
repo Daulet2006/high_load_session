@@ -1,15 +1,27 @@
-# Shared helpers for the demo scripts (PowerShell 7+).
-$ErrorActionPreference = 'Stop'
+# Shared helpers for the demo scripts. Windows PowerShell 5.1 and PowerShell 7.
+# Windows: run.cmd <script>   macOS/Linux: ./run.sh <script>
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    # 5.1 turns native stderr into errors that 'Stop' would throw on, and
+    # serialises arrays as {"value":[...],"Count":n} without this.
+    $ErrorActionPreference = 'Continue'
+    Remove-TypeData System.Array -ErrorAction SilentlyContinue
+    Add-Type -AssemblyName System.Net.Http
+} else { $ErrorActionPreference = 'Stop' }
+$h = if ($env:OMNI_HOST) { $env:OMNI_HOST } else { 'localhost' }   # run.sh sets host.docker.internal
 $Global:Urls = @{
-    Order     = 'http://localhost:8081'
-    Inv1      = 'http://localhost:8082'
-    Inv2      = 'http://localhost:8083'
-    Payment   = 'http://localhost:8084'
-    Catalog   = 'http://localhost:8085'
-    Sync      = 'http://localhost:8086'
-    Market    = 'http://localhost:8087'
+    Order     = "http://${h}:8081"
+    Inv1      = "http://${h}:8082"
+    Inv2      = "http://${h}:8083"
+    Payment   = "http://${h}:8084"
+    Catalog   = "http://${h}:8085"
+    Sync      = "http://${h}:8086"
+    Market    = "http://${h}:8087"
 }
+$Global:Http = New-Object System.Net.Http.HttpClient
+$Global:Http.Timeout = [TimeSpan]::FromSeconds(15)
 $Global:Root = Split-Path -Parent $PSScriptRoot   # lib.ps1 lives in scripts/
+# Path of the repo as the Docker daemon sees it (differs inside the run.sh container).
+$Global:HostRoot = if ($env:HOST_ROOT) { $env:HOST_ROOT } else { $Root }
 
 function Step([string]$title) {
     Write-Host ''
@@ -25,20 +37,31 @@ function Wait-Demo {
 }
 
 # Api calls an endpoint and returns the parsed body; non-2xx answers are returned, not thrown.
+# HttpClient instead of Invoke-RestMethod: the same code on PowerShell 5.1 and 7.
 function Api {
     param([string]$Method = 'GET', [string]$Url, $Body = $null, [hashtable]$Headers = @{}, [switch]$Quiet)
-    $req = @{ Method = $Method; Uri = $Url; Headers = $Headers; SkipHttpErrorCheck = $true;
-              StatusCodeVariable = 'code'; ResponseHeadersVariable = 'hdrs'; TimeoutSec = 15 }
-    if ($null -ne $Body) { $req.Body = ($Body | ConvertTo-Json -Depth 10 -Compress); $req.ContentType = 'application/json' }
-    try { $resp = Invoke-RestMethod @req }
-    catch { Write-Host "  $Method $Url -> no answer ($($_.Exception.Message))" -ForegroundColor Red; $Global:LastStatus = 0; return $null }
+    $msg = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $Url
+    foreach ($k in $Headers.Keys) { [void]$msg.Headers.TryAddWithoutValidation($k, [string]$Headers[$k]) }
+    if ($null -ne $Body) {
+        $msg.Content = New-Object System.Net.Http.StringContent (($Body | ConvertTo-Json -Depth 10 -Compress), [Text.Encoding]::UTF8, 'application/json')
+    }
+    try {
+        $resp = $Http.SendAsync($msg).GetAwaiter().GetResult()
+        $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    } catch {
+        Write-Host "  $Method $Url -> no answer ($($_.Exception.Message))" -ForegroundColor Red
+        $Global:LastStatus = 0; return $null
+    }
+    $code = [int]$resp.StatusCode
+    $hdrs = @{}; foreach ($x in $resp.Headers) { $hdrs[$x.Key] = $x.Value -join ',' }
     $Global:LastStatus = $code
     $Global:LastHeaders = $hdrs
     if (-not $Quiet) {
         $color = if ($code -lt 300) { 'Green' } elseif ($code -lt 500) { 'Yellow' } else { 'Red' }
         Write-Host "  $Method $Url -> $code" -ForegroundColor $color
     }
-    return $resp
+    if (-not $text) { return $null }
+    try { return ($text | ConvertFrom-Json) } catch { return $text }
 }
 
 function Show {
@@ -88,7 +111,7 @@ function Get-Leader {
 
 function Run-K6([string]$script, [string[]]$envs = @()) {
     $e = @(); foreach ($x in $envs) { $e += @('-e', $x) }
-    docker run --rm -i --network omnistock_default -v "$($Root)/loadtest:/scripts" grafana/k6 run -q @e "/scripts/$script" 2>&1 |
+    docker run --rm -i --network omnistock_default -v "$($HostRoot)/loadtest:/scripts" grafana/k6 run -q @e "/scripts/$script" 2>&1 |
         Where-Object { "$_" -match '=====|sales_ok|sales_rejected|orders_accepted|orders_rejected|http_req_duration' } |
         ForEach-Object { ("$_" -replace '^time=.*?msg="', '' -replace '" source=console$', '' -replace '\\n', "`n" -replace '\\"', '"') } | Write-Host
 }
@@ -98,17 +121,18 @@ function Run-K6([string]$script, [string[]]$envs = @()) {
 function Assert-Stack {
     docker info --format '{{.ServerVersion}}' *> $null
     if ($LASTEXITCODE -ne 0) {
-        Write-Host '  Docker is not running: start Docker Desktop, then: docker compose up -d' -ForegroundColor Red
+        Write-Host '  Docker is not running: start Docker Desktop, then: start.cmd (Windows) or ./start.sh' -ForegroundColor Red
         [Environment]::Exit(2)
     }
     $down = @()
     foreach ($kv in $Global:Urls.GetEnumerator()) {
-        try { $null = Invoke-WebRequest "$($kv.Value)/healthz" -TimeoutSec 3 -SkipHttpErrorCheck:$false }
-        catch { $down += "$($kv.Key) ($($kv.Value))" }
+        $ok = $false
+        try { $ok = $Http.GetAsync("$($kv.Value)/healthz").GetAwaiter().GetResult().IsSuccessStatusCode } catch {}
+        if (-not $ok) { $down += "$($kv.Key) ($($kv.Value))" }
     }
     if ($down.Count -gt 0) {
         Write-Host "  Not healthy: $($down -join ', ')" -ForegroundColor Red
-        Write-Host '  Run: docker compose up -d ; docker compose ps' -ForegroundColor Red
+        Write-Host '  Run: start.cmd (Windows) or ./start.sh, then: docker compose ps' -ForegroundColor Red
         [Environment]::Exit(2)
     }
 }

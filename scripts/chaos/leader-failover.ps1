@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Consensus + leader election (etcd/Raft) + fencing tokens.
 #  Part A: the leader crashes -> its lease expires (5s) -> the other instance takes over.
 #  Part B: the leader FREEZES (GC pause / VM stall) -> loses leadership without knowing it ->

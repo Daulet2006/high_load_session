@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Asynchronous, durable messaging: a consumer is down, events pile up in Kafka
 # (consumer lag), nothing is lost, and the consumer catches up from its last
 # committed offset when it returns.

@@ -1,9 +1,9 @@
-#Requires -Version 7
+#Requires -Version 5.1
 <#
   OmniStock: guided demo for the defense.
-    pwsh ./scripts/demo.ps1            # step by step (Enter between steps)
-    pwsh ./scripts/demo.ps1 -NoPause   # everything at once
-    pwsh ./scripts/demo.ps1 -From 5    # start at step 5
+    run.cmd demo   or   ./run.sh demo   # step by step (Enter between steps)
+    run.cmd demo -NoPause                # everything at once
+    run.cmd demo -From 5                 # start at step 5
   Failure scenarios live in scripts/chaos/*.ps1.
 #>
 param([switch]$NoPause, [int]$From = 1)
@@ -147,9 +147,8 @@ if (Want 9) {
 # ---------------------------------------------------------------------------
 if (Want 10) {
     Step '10. Encoding: JSON vs Protobuf, schema evolution'
-    Push-Location $Root
-    go run ./tools/encbench
-    Pop-Location
+    if (Get-Command go -ErrorAction SilentlyContinue) { Push-Location $Root; go run ./tools/encbench; Pop-Location }
+    else { docker run --rm -v "$($HostRoot):/src" -w /src golang:1.27-alpine go run ./tools/encbench }   # no Go installed
     Note 'Console http://localhost:8090 shows the decoded events; Kafka UI (docker compose --profile tools up -d kafka-ui, :8080) shows the raw protobuf bytes'
     Wait-Demo
 }

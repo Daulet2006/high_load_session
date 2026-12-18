@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 5.1
 # Partial failure of an external dependency: Kaspi API is down.
 # timeout -> retry with backoff+jitter -> circuit breaker OPEN -> dead-letter queue.
 # Other channels are not affected. After recovery the DLQ is replayed.
