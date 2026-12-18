@@ -25,19 +25,18 @@ The project is a working product that can grow into a SaaS for multichannel shop
 
 ## Quick start
 
-You need Docker Desktop (at least 6 GB RAM for Docker) and PowerShell 7 (`pwsh`). Go 1.27 is only needed for tests and `encbench`.
+You need only Docker Desktop (at least 6 GB RAM for Docker) and the shell that comes with your OS. Go 1.27 is only needed for tests.
 
-```powershell
-docker compose up -d --build   # 24 containers, first build takes 3-5 min
-docker compose ps              # all healthy; kafka-init and mongo-init Exited (0)
-pwsh ./scripts/seed.ps1        # 14 products on 2 shards
-```
+|  | Windows: cmd / PowerShell 5 | macOS (zsh) / Linux (bash) |
+|---|---|---|
+| Build, start, seed 14 products, open the console | `start.cmd` | `./start.sh` |
+| Step by step demo (`-NoPause`, `-From 5`) | `run.cmd demo` | `./run.sh demo` |
+| Failure scenario (list: `run.cmd` without arguments) | `run.cmd chaos\leader-failover` | `./run.sh chaos/leader-failover` |
 
-Then open **http://localhost:8090**.
+In PowerShell write `.\start.cmd`. The first build takes 3-5 min (24 containers). The console is at **http://localhost:8090**. `run.sh` runs the same PowerShell scripts in a small container, so nothing else has to be installed.
 
 | Command | What it does |
 |---|---|
-| `pwsh ./scripts/demo.ps1` | step by step demo in the terminal (`-NoPause`, `-From 5`) |
 | `docker compose logs -f order-service` | saga logs: `[PRODUCED]`, `[CONSUMED]`, `[SAGA]` |
 | `docker compose --profile tools up -d kafka-ui` | optional Kafka UI on :8080 (not started by default, it is a heavy JVM) |
 | `docker compose down -v` | stop and delete all data |
@@ -58,7 +57,7 @@ Direct links: `http://localhost:8090/#api`, `#cluster`.
 
 ## Failure scenarios
 
-Each script is self-contained and takes about a minute.
+Each script is self-contained and takes about a minute. Run it with `run.cmd chaos\<name>` (Windows) or `./run.sh chaos/<name>` (macOS, Linux).
 
 | Script | What it shows |
 |---|---|

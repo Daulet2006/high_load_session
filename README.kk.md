@@ -25,19 +25,18 @@
 
 ## Жылдам бастау
 
-Docker Desktop (Docker-ге кемінде 6 GB RAM) және PowerShell 7 (`pwsh`) керек. Go 1.27 тек тесттер мен `encbench` үшін қажет.
+Тек Docker Desktop (Docker-ге кемінде 6 GB RAM) және ОЖ-да бар қабықша керек. Go 1.27 тек тесттер үшін қажет.
 
-```powershell
-docker compose up -d --build   # 24 контейнер, алғашқы құрастыру 3-5 мин
-docker compose ps              # бәрі healthy; kafka-init пен mongo-init Exited (0)
-pwsh ./scripts/seed.ps1        # 2 шардта 14 тауар
-```
+|  | Windows: cmd / PowerShell 5 | macOS (zsh) / Linux (bash) |
+|---|---|---|
+| Құрастыру, іске қосу, 14 тауар толтыру, консольді ашу | `start.cmd` | `./start.sh` |
+| Қадамдық демо (`-NoPause`, `-From 5`) | `run.cmd demo` | `./run.sh demo` |
+| Ақау сценарийі (тізім: `run.cmd` аргументсіз) | `run.cmd chaos\leader-failover` | `./run.sh chaos/leader-failover` |
 
-Содан кейін **http://localhost:8090** ашыңыз.
+PowerShell-де `.\start.cmd` деп жазыңыз. Алғашқы құрастыру 3-5 мин (24 контейнер). Консоль: **http://localhost:8090**. `run.sh` сол PowerShell скрипттерін шағын контейнерде іске қосады, басқа ештеңе орнатудың қажеті жоқ.
 
 | Команда | Не істейді |
 |---|---|
-| `pwsh ./scripts/demo.ps1` | терминалдағы қадамдық демо (`-NoPause`, `-From 5`) |
 | `docker compose logs -f order-service` | сага логтары: `[PRODUCED]`, `[CONSUMED]`, `[SAGA]` |
 | `docker compose --profile tools up -d kafka-ui` | қосымша Kafka UI :8080-де (әдепкіде іске қосылмайды, бұл ауыр JVM) |
 | `docker compose down -v` | тоқтатып, барлық деректі өшіру |
@@ -58,7 +57,7 @@ http://localhost:8090, `console` сервисі. Сыртқы тәуелділі
 
 ## Істен шығу сценарийлері
 
-Әр скрипт өз бетінше жұмыс істейді, шамамен бір минут жүреді.
+Әр скрипт өз бетінше жұмыс істейді, шамамен бір минут жүреді. Іске қосу: `run.cmd chaos\<атауы>` (Windows) немесе `./run.sh chaos/<атауы>` (macOS, Linux).
 
 | Скрипт | Нені көрсетеді |
 |---|---|

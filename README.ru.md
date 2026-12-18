@@ -25,19 +25,18 @@
 
 ## Быстрый старт
 
-Нужны Docker Desktop (не меньше 6 GB RAM для Docker) и PowerShell 7 (`pwsh`). Go 1.27 нужен только для тестов и `encbench`.
+Нужен только Docker Desktop (не меньше 6 GB RAM для Docker) и оболочка, которая уже есть в ОС. Go 1.27 нужен только для тестов.
 
-```powershell
-docker compose up -d --build   # 24 контейнера, первая сборка 3-5 мин
-docker compose ps              # все healthy; kafka-init и mongo-init Exited (0)
-pwsh ./scripts/seed.ps1        # 14 товаров на 2 шардах
-```
+|  | Windows: cmd / PowerShell 5 | macOS (zsh) / Linux (bash) |
+|---|---|---|
+| Собрать, запустить, заполнить 14 товаров, открыть консоль | `start.cmd` | `./start.sh` |
+| Пошаговое демо (`-NoPause`, `-From 5`) | `run.cmd demo` | `./run.sh demo` |
+| Сценарий отказа (список: `run.cmd` без аргументов) | `run.cmd chaos\leader-failover` | `./run.sh chaos/leader-failover` |
 
-Затем откройте **http://localhost:8090**.
+В PowerShell пишите `.\start.cmd`. Первая сборка 3-5 мин (24 контейнера). Консоль: **http://localhost:8090**. `run.sh` запускает те же PowerShell-скрипты в небольшом контейнере, ничего дополнительно ставить не нужно.
 
 | Команда | Что делает |
 |---|---|
-| `pwsh ./scripts/demo.ps1` | пошаговое демо в терминале (`-NoPause`, `-From 5`) |
 | `docker compose logs -f order-service` | логи саги: `[PRODUCED]`, `[CONSUMED]`, `[SAGA]` |
 | `docker compose --profile tools up -d kafka-ui` | необязательный Kafka UI на :8080 (по умолчанию не запускается, это тяжёлая JVM) |
 | `docker compose down -v` | остановить и удалить все данные |
@@ -58,7 +57,7 @@ http://localhost:8090, сервис `console`. Внешних зависимос
 
 ## Сценарии отказов
 
-Каждый скрипт самодостаточный и идёт около минуты.
+Каждый скрипт самодостаточный и идёт около минуты. Запуск: `run.cmd chaos\<имя>` (Windows) или `./run.sh chaos/<имя>` (macOS, Linux).
 
 | Скрипт | Что показывает |
 |---|---|
