@@ -1,6 +1,7 @@
-// Package invclient is the gRPC client of inventory-service with timeouts and
-// fail-over between instances.
+// Package invclient calls inventory-service over gRPC with failover.
 package invclient
+
+// GRPC: asks inventory-service for prices and stock
 
 import (
 	"context"
@@ -14,10 +15,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	inventoryv1 "omnistock/gen/omnistock/inventory/v1"
+	inventoryv1 "omnistock/order-service/internal/gen/omnistock/inventory/v1"
 )
 
-// Client calls one of several inventory instances.
 type Client struct {
 	addrs   []string
 	clients []inventoryv1.InventoryServiceClient
@@ -25,7 +25,6 @@ type Client struct {
 	next    atomic.Uint32
 }
 
-// New dials all addresses (lazily: gRPC connects on first use).
 func New(addrs []string) (*Client, error) {
 	c := &Client{addrs: addrs}
 	for _, a := range addrs {
@@ -39,17 +38,13 @@ func New(addrs []string) (*Client, error) {
 	return c, nil
 }
 
-// Close closes the connections.
 func (c *Client) Close() {
 	for _, conn := range c.conns {
 		_ = conn.Close()
 	}
 }
 
-// GetProducts asks instances in round-robin order. Each attempt has its own
-// short deadline: a hung instance costs at most 1s, then the next is tried.
-// Only "transport" failures are retried; a real answer (even an error such
-// as InvalidArgument) is returned immediately.
+// Tries each instance in turn; only transport errors move to the next one.
 func (c *Client) GetProducts(ctx context.Context, skus []string) ([]*inventoryv1.ProductAvailability, error) {
 	start := int(c.next.Add(1))
 	var lastErr error

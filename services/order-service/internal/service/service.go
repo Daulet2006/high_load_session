@@ -1,6 +1,9 @@
 // Package service implements order placement and the saga orchestrator.
 package service
 
+// KAFKA: queues order.events and payment.commands through the outbox
+// DB: writes orders, order_items, order_history, idempotency_keys
+
 import (
 	"context"
 	"crypto/sha256"
@@ -15,35 +18,31 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/events"
-	"omnistock/pkg/inbox"
-	"omnistock/pkg/outbox"
-	"omnistock/pkg/pgxx"
-	"omnistock/services/order-service/internal/invclient"
-	"omnistock/services/order-service/internal/saga"
-	"omnistock/services/order-service/internal/store"
+	"omnistock/order-service/internal/events"
+	eventsv1 "omnistock/order-service/internal/gen/omnistock/events/v1"
+	"omnistock/order-service/internal/inbox"
+	"omnistock/order-service/internal/invclient"
+	"omnistock/order-service/internal/outbox"
+	"omnistock/order-service/internal/pgxx"
+	"omnistock/order-service/internal/saga"
+	"omnistock/order-service/internal/store"
 )
 
 const producer = "order-service"
 
-// Errors returned to the API layer.
 var (
 	ErrValidation          = errors.New("validation failed")
 	ErrOutOfStock          = errors.New("out of stock")
 	ErrIdempotencyMismatch = errors.New("Idempotency-Key was already used with a different request")
 )
 
-// Service is the order application layer.
 type Service struct {
 	st  *store.Store
 	inv *invclient.Client
 }
 
-// New creates the service.
 func New(st *store.Store, inv *invclient.Client) *Service { return &Service{st: st, inv: inv} }
 
-// CreateRequest is the input of CreateOrder.
 type CreateRequest struct {
 	Channel  string `json:"channel"`
 	Customer string `json:"customer"`
@@ -53,10 +52,9 @@ type CreateRequest struct {
 	} `json:"items"`
 }
 
-// CreateResult is the output of CreateOrder.
 type CreateResult struct {
 	Order    *store.Order
-	Replayed bool   // true if the Idempotency-Key was seen before
+	Replayed bool
 	WriteLSN string // WAL position after the commit (for read-your-writes)
 }
 
@@ -66,13 +64,7 @@ var channels = map[string]eventsv1.Channel{
 	"POS":   eventsv1.Channel_CHANNEL_POS,
 }
 
-// CreateOrder places an order. Steps:
-//  1. idempotency: a known key returns the stored order;
-//  2. synchronous gRPC call to inventory for prices and a fast availability
-//     pre-check (cheap rejection during a flash sale);
-//  3. ONE local transaction: idempotency key + order + items + history +
-//     OrderCreated in the outbox. The reservation itself happens
-//     asynchronously in inventory-service, which is the source of truth.
+// Prices come from inventory over gRPC; order and outbox event commit together.
 func (s *Service) CreateOrder(ctx context.Context, key string, req CreateRequest) (*CreateResult, error) {
 	if err := validate(&req); err != nil {
 		return nil, err
@@ -108,6 +100,7 @@ func (s *Service) CreateOrder(ctx context.Context, key string, req CreateRequest
 	}
 
 	var replayed *CreateResult
+	// ReadCommitted is enough: the idempotency key's primary key settles races.
 	err = pgxx.InTx(ctx, s.st.Primary, pgx.ReadCommitted, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO idempotency_keys (key, request_hash, order_id)
 			VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING`, key, hash, o.ID)
@@ -144,8 +137,7 @@ func (s *Service) CreateOrder(ctx context.Context, key string, req CreateRequest
 		return replayed, nil
 	}
 	res := &CreateResult{Order: o}
-	// WAL position after our commit: a replica that has replayed up to here
-	// is guaranteed to contain this order.
+	// LSN after commit lets a replica prove it has this order.
 	_ = s.st.Primary.QueryRow(ctx, `SELECT pg_current_wal_lsn()::text`).Scan(&res.WriteLSN)
 	slog.Info("order created", "orderId", o.ID, "channel", o.Channel, "total", o.TotalKZT)
 	return res, nil
@@ -221,25 +213,17 @@ func enqueuePaymentCommand(ctx context.Context, tx pgx.Tx, orderID string, cmd *
 	return outbox.Enqueue(ctx, tx, events.TopicPaymentCommands, orderID, cmd)
 }
 
-// ------------------------------------------------------------ orchestrator
-
-// Incoming is a saga event decoded from Kafka.
 type Incoming struct {
 	EventID   string
 	Topic     string
 	OrderID   string
 	Event     saga.Event
-	Detail    string // reason / sku, for the history
+	Detail    string
 	PaymentID string
 }
 
-// Apply runs one saga step in ONE local transaction:
-//
-//	inbox de-dup  ->  lock order row (FOR UPDATE)  ->  saga.Decide
-//	->  UPDATE status + history  ->  commands/events into the outbox
-//
-// Either all of it commits or none: the state change and the messages it
-// causes can never diverge.
+// Apply runs one saga step in one transaction: inbox skips duplicates,
+// FOR UPDATE row lock; status change and outbox messages commit together.
 func (s *Service) Apply(ctx context.Context, in Incoming) error {
 	return pgxx.InTx(ctx, s.st.Primary, pgx.ReadCommitted, func(tx pgx.Tx) error {
 		first, err := inbox.FirstTime(ctx, tx, in.EventID, in.Topic)

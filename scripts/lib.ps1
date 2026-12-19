@@ -1,8 +1,6 @@
-# Shared helpers for the demo scripts. Windows PowerShell 5.1 and PowerShell 7.
-# Windows: run.cmd <script>   macOS/Linux: ./run.sh <script>
+# Shared helpers for demo and chaos scripts. Dot-sourced, not run directly.
 if ($PSVersionTable.PSVersion.Major -lt 6) {
-    # 5.1 turns native stderr into errors that 'Stop' would throw on, and
-    # serialises arrays as {"value":[...],"Count":n} without this.
+    # PowerShell 5.1: native stderr and array JSON need these settings.
     $ErrorActionPreference = 'Continue'
     Remove-TypeData System.Array -ErrorAction SilentlyContinue
     Add-Type -AssemblyName System.Net.Http
@@ -19,8 +17,8 @@ $Global:Urls = @{
 }
 $Global:Http = New-Object System.Net.Http.HttpClient
 $Global:Http.Timeout = [TimeSpan]::FromSeconds(15)
-$Global:Root = Split-Path -Parent $PSScriptRoot   # lib.ps1 lives in scripts/
-# Path of the repo as the Docker daemon sees it (differs inside the run.sh container).
+$Global:Root = Split-Path -Parent $PSScriptRoot   # repo root
+# Repo path as the Docker host sees it (differs inside run.sh).
 $Global:HostRoot = if ($env:HOST_ROOT) { $env:HOST_ROOT } else { $Root }
 
 function Step([string]$title) {
@@ -36,8 +34,7 @@ function Wait-Demo {
     if (-not $Global:NoPause) { Read-Host '  [Enter] to continue' | Out-Null }
 }
 
-# Api calls an endpoint and returns the parsed body; non-2xx answers are returned, not thrown.
-# HttpClient instead of Invoke-RestMethod: the same code on PowerShell 5.1 and 7.
+# Returns the parsed body; non-2xx answers are returned, not thrown.
 function Api {
     param([string]$Method = 'GET', [string]$Url, $Body = $null, [hashtable]$Headers = @{}, [switch]$Quiet)
     $msg = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $Url
@@ -76,7 +73,7 @@ function New-Order([string]$channel, [string]$customer, [array]$items, [string]$
 
 function Get-OrderStrong([string]$id) { (Api GET "$($Urls.Order)/orders/$($id)?consistency=strong" -Quiet).order }
 
-# Wait-OrderFinal polls until the saga reaches CONFIRMED/CANCELLED (it is asynchronous!).
+# Polls until the saga ends (CONFIRMED or CANCELLED).
 function Wait-OrderFinal([string]$id, [int]$timeoutSec = 30) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt $timeoutSec) {
@@ -111,13 +108,12 @@ function Get-Leader {
 
 function Run-K6([string]$script, [string[]]$envs = @()) {
     $e = @(); foreach ($x in $envs) { $e += @('-e', $x) }
-    docker run --rm -i --network omnistock_default -v "$($HostRoot)/loadtest:/scripts" grafana/k6 run -q @e "/scripts/$script" 2>&1 |
+    docker run --rm -i --network omnistock_default -v "$($HostRoot)/scripts/loadtest:/scripts" grafana/k6 run -q @e "/scripts/$script" 2>&1 |
         Where-Object { "$_" -match '=====|sales_ok|sales_rejected|orders_accepted|orders_rejected|http_req_duration' } |
         ForEach-Object { ("$_" -replace '^time=.*?msg="', '' -replace '" source=console$', '' -replace '\\n', "`n" -replace '\\"', '"') } | Write-Host
 }
 
-# Assert-Stack fails fast with a clear message when Docker or a service is down,
-# instead of letting a demo print misleading results built from empty answers.
+# Stops early with a clear message if Docker or a service is down.
 function Assert-Stack {
     docker info --format '{{.ServerVersion}}' *> $null
     if ($LASTEXITCODE -ne 0) {

@@ -44,7 +44,7 @@ The project is solo, so you answer for all of the code. Walk through every step 
 | 7 | Write skew in the ledger, SERIALIZABLE | API `POST /admin/write-skew-demo` |
 | 8 | Replication and read-your-writes | API `GET /orders/{id}` with `consistency`, `chaos/replica-lag.ps1` |
 | 9 | Shards, partitions, EXPLAIN | Cluster (shard map), API `GET /admin/explain/{name}` |
-| 10 | Protobuf and schema evolution | `go run ./tools/encbench` |
+| 10 | Protobuf and schema evolution | `cd contracts && go run ./encbench` |
 | 11 | Failures: Kafka broker, leader with fencing, Kaspi outage | `docker stop kafka-2` and Cluster; Cluster **Freeze the leader**; Live flow **Take Kaspi down** |
 
 The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fails.
@@ -75,9 +75,9 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 
 | Question | Answer | Code |
 |---|---|---|
-| Why Protobuf and not JSON? | Binary: no field names on the wire, only tags and varints. 185 bytes vs 379, about 2× faster. The schema is in `.proto`, code is generated, `buf breaking` checks compatibility. REST stays JSON for people and browsers. | `go run ./tools/encbench` |
-| How does the schema change without downtime? | Only new fields with new tags. Old code skips unknown fields (forward), new code sees defaults in old messages (backward). Tags are never reused, types never change. A new event is a new `oneof` variant. | `pkg/events/compat_test.go` |
-| Avro and Schema Registry? | Avro data has no tags, so the reader needs the writer schema from a registry. Protobuf carries tags, so no registry is needed; compatibility is checked by `buf breaking` at build time. | `proto/baseline.binpb` |
+| Why Protobuf and not JSON? | Binary: no field names on the wire, only tags and varints. 185 bytes vs 379, about 2× faster. The schema is in `.proto`, code is generated, `buf breaking` checks compatibility. REST stays JSON for people and browsers. | `cd contracts && go run ./encbench` |
+| How does the schema change without downtime? | Only new fields with new tags. Old code skips unknown fields (forward), new code sees defaults in old messages (backward). Tags are never reused, types never change. A new event is a new `oneof` variant. | `contracts/encbench/compat_test.go` |
+| Avro and Schema Registry? | Avro data has no tags, so the reader needs the writer schema from a registry. Protobuf carries tags, so no registry is needed; compatibility is checked by `buf breaking` at build time. | `contracts/proto/baseline.binpb` |
 
 ### Replication and partitioning (10)
 
@@ -98,7 +98,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Your 3 correct modes? | `atomic`: condition inside UPDATE, fastest. `for_update`: pessimistic lock, others wait. `serializable`: SSI aborts one transaction with `40001`, we retry. | `service/pos.go`, `pgxx.Serializable` |
 | Write skew, why not FOR UPDATE? | Balance is `SUM(amount)` over many rows; there is no single row to lock. Two transactions read 1000, each inserts -800 into a new row, both commit: -600. Only SERIALIZABLE catches it. | `POST /admin/write-skew-demo` |
 | Double-entry ledger? | Money is never a mutable field. Each operation is entries that sum to 0. A deferred constraint trigger checks it at COMMIT. | `GET /ledger/audit` |
-| Why a transactional outbox? | "Write to DB, then send to Kafka" is not atomic: a crash in between splits the services forever. The event goes into `outbox` in the same transaction; the relay reads with `FOR UPDATE SKIP LOCKED` and publishes. It wakes on `pg_notify`, which PostgreSQL delivers only at COMMIT, and polls once a second as a fallback. Kafka down means events wait. | `pkg/outbox` |
+| Why a transactional outbox? | "Write to DB, then send to Kafka" is not atomic: a crash in between splits the services forever. The event goes into `outbox` in the same transaction; the relay reads with `FOR UPDATE SKIP LOCKED` and publishes. It wakes on `pg_notify`, which PostgreSQL delivers only at COMMIT, and polls once a second as a fallback. Kafka down means events wait. | `services/order-service/internal/outbox` |
 | Why a saga and not 2PC? | 2PC holds locks until the coordinator decides; a dead coordinator blocks everyone. A saga runs local transactions and compensates on failure. Price: intermediate states are visible; holds with TTL act as a semantic lock. | `saga.go` |
 | Consistency per data? | Stock: strong (one row, atomic UPDATE). Order status: strong on the primary, eventual on the replica with read-your-writes on demand. Catalog and marketplaces: eventual, ordered by `stock.version`. | Cluster, stock table |
 | Duplicates or wrong order? | Duplicates: inbox, primary keys, allowed status changes. Order inside one order is kept by the partition key; across topics `saga.Decide` ignores impossible transitions and projections apply only newer versions. | `saga.Decide` |
@@ -108,7 +108,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Question | Answer | Code |
 |---|---|---|
 | Which failures are handled? | Kafka broker, two brokers, inventory leader, frozen leader, MongoDB primary, replica lag and loss, payment-service down, Kaspi down, consumer down. Each has a script. | `scripts/chaos/*` |
-| Timeouts, retries, jitter, breaker? | Every call has a timeout (gRPC 1 s per try, then the other instance). Retry with exponential backoff and full jitter, so 1000 clients do not retry in the same second. Breaker: after 5 failures calls to Kaspi fail at once, after 10 s one test call (half-open). Undelivered updates go to the dead letter topic, `POST /admin/dlq/replay` resends. | `pkg/retry`, `pkg/breaker` |
+| Timeouts, retries, jitter, breaker? | Every call has a timeout (gRPC 1 s per try, then the other instance). Retry with exponential backoff and full jitter, so 1000 clients do not retry in the same second. Breaker: after 5 failures calls to Kaspi fail at once, after 10 s one test call (half-open). Undelivered updates go to the dead letter topic, `POST /admin/dlq/replay` resends. | `services/channel-sync-service/internal/retry`, `services/channel-sync-service/internal/breaker` |
 | Why versions and not timestamps? | Clocks drift and NTP can move them back, so "latest by time" is unsafe. The stock row has a monotonic `version` bumped by the database in the same transaction. | |
 | Idempotent incoming requests? | A client retries when it gets no answer (timeout is not failure). `Idempotency-Key` and a body hash are saved with the order in one transaction. A retry returns the same order; same key with another body gives 422. | `idempotency_keys` |
 
@@ -116,7 +116,7 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 
 | Question | Answer | Code |
 |---|---|---|
-| Why etcd if there is PostgreSQL? | The hold expirer must run on exactly one instance. That is leader election, a consensus problem. etcd runs Raft: a write counts when a majority (2 of 3) has it; without a majority it refuses to write (CP). | `pkg/election` |
+| Why etcd if there is PostgreSQL? | The hold expirer must run on exactly one instance. That is leader election, a consensus problem. etcd runs Raft: a write counts when a majority (2 of 3) has it; without a majority it refuses to write (CP). | `services/inventory-service/internal/election` |
 | How does the election work? | Each candidate creates a key with a lease (TTL 5 s). The key with the lowest revision leads and keeps the lease alive. If it dies, the lease expires and the next candidate leads. | `election.go` |
 | Why a fencing token? | A leader can freeze (GC, VM pause), lose its lease and not know it. Woken up, it would write as leader. The token is the leader key revision. Every write does `UPDATE leader_fence SET token=$t WHERE token <= $t`; 0 rows means a newer leader exists, so it rolls back. The check lives in the database, not in the frozen code. | Cluster, **Freeze the leader** |
 | Where else is consensus? | Kafka KRaft controllers (Raft). MongoDB primary elections, `writeConcern: majority`. Kafka ISR with `unclean.leader.election=false`. | |
@@ -137,9 +137,9 @@ The scripts `demo.ps1` and `chaos/*.ps1` are the backup plan if the browser fail
 | Task | Steps |
 |---|---|
 | Change the hold TTL | `docker-compose.yml`, `HOLD_TTL: 30s`, then `docker compose up -d inventory-1 inventory-2` |
-| Add a field to an event, for example `OrderCreated.promo_code` | 1) `events.proto`: `string promo_code = 5;` (new tag). 2) `make proto`, then `make proto-breaking` must pass. 3) Fill it in `services/order-service/internal/service/service.go`. 4) `docker compose up -d --build order-service`. Old consumers keep working. |
+| Add a field to an event, for example `OrderCreated.promo_code` | 1) `events.proto` in `contracts/proto`: `string promo_code = 5;` (new tag). 2) `make proto` regenerates the code in all services, then `make proto-breaking` must pass. 3) Fill it in `services/order-service/internal/service/service.go`. 4) `docker compose up -d --build order-service`. Old consumers keep working. |
 | Show a breaking change being caught | Change an existing tag, for example `total_kzt = 4` to `6`. `buf breaking` exits with 100. Needs `$HOME/go/bin` in `PATH`. |
-| Add a saga rule | `saga.Decide` in `services/order-service/internal/saga/saga.go`, a test in `saga_test.go`, `go test ./services/order-service/...` |
+| Add a saga rule | `saga.Decide` in `services/order-service/internal/saga/saga.go`, a test in `saga_test.go`, `cd services/order-service && go test ./...` |
 | Add a third shard | New `inventory-shard-2` in compose and a third URL in `SHARD_URLS`. Buckets become 0-5, 6-10, 11-15. Data does not move: buckets 6-7 and 11-15 change shard and their products become "not found". Show only on a clean stack (`down -v`, `up`, `seed.ps1`). |
 | Make replication synchronous for good | `order-db-primary`: add `-c synchronous_standby_names=replica_1` |
 | Change catalog read preference | `READ_PREFERENCE: primary` for catalog-service: strict reads, all load on the primary |

@@ -44,7 +44,7 @@ pwsh ./scripts/seed.ps1
 | 7 | Write skew в ledger, SERIALIZABLE | API `POST /admin/write-skew-demo` |
 | 8 | Репликация и read-your-writes | API `GET /orders/{id}` с `consistency`, `chaos/replica-lag.ps1` |
 | 9 | Шарды, партиции, EXPLAIN | «Кластер» (карта шардов), API `GET /admin/explain/{name}` |
-| 10 | Protobuf и эволюция схемы | `go run ./tools/encbench` |
+| 10 | Protobuf и эволюция схемы | `cd contracts && go run ./encbench` |
 | 11 | Отказы: брокер Kafka, лидер с fencing, сбой Kaspi | `docker stop kafka-2` и «Кластер»; «Кластер» **Заморозить лидера**; «Живой поток» **Выключить Kaspi** |
 
 Скрипты `demo.ps1` и `chaos/*.ps1` запасной вариант, если подведёт браузер.
@@ -75,9 +75,9 @@ pwsh ./scripts/seed.ps1
 
 | Вопрос | Ответ | Код |
 |---|---|---|
-| Почему Protobuf, а не JSON? | Бинарный: на проводе нет имён полей, только теги и varint. 185 байт против 379, примерно в 2 раза быстрее. Схема в `.proto`, код генерируется, `buf breaking` проверяет совместимость. REST остаётся на JSON для людей и браузера. | `go run ./tools/encbench` |
-| Как менять схему без остановки? | Только новые поля с новыми тегами. Старый код пропускает незнакомые поля (forward), новый видит значения по умолчанию в старых сообщениях (backward). Теги не переиспользуются, типы не меняются. Новое событие это новый вариант `oneof`. | `pkg/events/compat_test.go` |
-| Avro и Schema Registry? | В данных Avro нет тегов, поэтому читателю нужна схема писателя из registry. Protobuf несёт теги, registry не обязателен; совместимость проверяет `buf breaking` при сборке. | `proto/baseline.binpb` |
+| Почему Protobuf, а не JSON? | Бинарный: на проводе нет имён полей, только теги и varint. 185 байт против 379, примерно в 2 раза быстрее. Схема в `.proto`, код генерируется, `buf breaking` проверяет совместимость. REST остаётся на JSON для людей и браузера. | `cd contracts && go run ./encbench` |
+| Как менять схему без остановки? | Только новые поля с новыми тегами. Старый код пропускает незнакомые поля (forward), новый видит значения по умолчанию в старых сообщениях (backward). Теги не переиспользуются, типы не меняются. Новое событие это новый вариант `oneof`. | `contracts/encbench/compat_test.go` |
+| Avro и Schema Registry? | В данных Avro нет тегов, поэтому читателю нужна схема писателя из registry. Protobuf несёт теги, registry не обязателен; совместимость проверяет `buf breaking` при сборке. | `contracts/proto/baseline.binpb` |
 
 ### Репликация и партиционирование (10)
 
@@ -98,7 +98,7 @@ pwsh ./scripts/seed.ps1
 | Ваши 3 правильных режима? | `atomic`: условие внутри UPDATE, самый быстрый. `for_update`: пессимистическая блокировка, остальные ждут. `serializable`: SSI откатывает одну транзакцию с `40001`, мы повторяем. | `service/pos.go`, `pgxx.Serializable` |
 | Write skew, почему не FOR UPDATE? | Баланс это `SUM(amount)` по многим строкам, одной строки для блокировки нет. Две транзакции читают 1000, каждая вставляет -800 в новую строку, обе коммитятся: -600. Ловит только SERIALIZABLE. | `POST /admin/write-skew-demo` |
 | Ledger с двойной записью? | Деньги не хранятся изменяемым полем. Каждая операция это проводки с суммой 0. Отложенный триггер-ограничение проверяет это на COMMIT. | `GET /ledger/audit` |
-| Зачем transactional outbox? | «Записал в БД, потом отправил в Kafka» не атомарно: падение между шагами разводит сервисы навсегда. Событие пишется в `outbox` той же транзакцией; relay читает с `FOR UPDATE SKIP LOCKED` и публикует. Он просыпается по `pg_notify`, который PostgreSQL доставляет только при COMMIT, и раз в секунду проверяет таблицу на всякий случай. Kafka лежит, события ждут. | `pkg/outbox` |
+| Зачем transactional outbox? | «Записал в БД, потом отправил в Kafka» не атомарно: падение между шагами разводит сервисы навсегда. Событие пишется в `outbox` той же транзакцией; relay читает с `FOR UPDATE SKIP LOCKED` и публикует. Он просыпается по `pg_notify`, который PostgreSQL доставляет только при COMMIT, и раз в секунду проверяет таблицу на всякий случай. Kafka лежит, события ждут. | `services/order-service/internal/outbox` |
 | Почему сага, а не 2PC? | 2PC держит блокировки, пока координатор не решит; мёртвый координатор блокирует всех. Сага выполняет локальные транзакции и компенсирует при ошибке. Цена: промежуточные состояния видны; брони с TTL работают как семантическая блокировка. | `saga.go` |
 | Консистентность по данным? | Остаток: сильная (одна строка, атомарный UPDATE). Статус заказа: сильная на primary, eventual на реплике с read-your-writes по запросу. Каталог и маркетплейсы: eventual, порядок по `stock.version`. | «Кластер», таблица остатков |
 | Дубли или неверный порядок? | Дубли: inbox, первичные ключи, разрешённые переходы статусов. Порядок внутри заказа держит ключ партиции; между топиками `saga.Decide` игнорирует невозможные переходы, а проекции применяют только более новые версии. | `saga.Decide` |
@@ -108,7 +108,7 @@ pwsh ./scripts/seed.ps1
 | Вопрос | Ответ | Код |
 |---|---|---|
 | Какие отказы обрабатываются? | Брокер Kafka, два брокера, лидер inventory, замороженный лидер, primary MongoDB, лаг и потеря реплики, падение payment-service, падение Kaspi, падение consumer. У каждого есть скрипт. | `scripts/chaos/*` |
-| Таймауты, retry, jitter, breaker? | У каждого вызова таймаут (gRPC 1 c на попытку, затем другой экземпляр). Retry с экспоненциальным backoff и full jitter, чтобы 1000 клиентов не повторяли в одну секунду. Breaker: после 5 ошибок вызовы к Kaspi сразу отказывают, через 10 c один пробный (half-open). Недоставленное уходит в DLQ, `POST /admin/dlq/replay` переотправляет. | `pkg/retry`, `pkg/breaker` |
+| Таймауты, retry, jitter, breaker? | У каждого вызова таймаут (gRPC 1 c на попытку, затем другой экземпляр). Retry с экспоненциальным backoff и full jitter, чтобы 1000 клиентов не повторяли в одну секунду. Breaker: после 5 ошибок вызовы к Kaspi сразу отказывают, через 10 c один пробный (half-open). Недоставленное уходит в DLQ, `POST /admin/dlq/replay` переотправляет. | `services/channel-sync-service/internal/retry`, `services/channel-sync-service/internal/breaker` |
 | Почему версии, а не время? | Часы расходятся, NTP может перевести их назад, поэтому «последний по времени» ненадёжен. У строки остатка монотонный `version`, его увеличивает база в той же транзакции. | |
 | Идемпотентность входящих запросов? | Клиент повторяет запрос, если не получил ответ (таймаут не значит неудачу). `Idempotency-Key` и хэш тела сохраняются вместе с заказом одной транзакцией. Повтор возвращает тот же заказ, тот же ключ с другим телом даёт 422. | `idempotency_keys` |
 
@@ -116,7 +116,7 @@ pwsh ./scripts/seed.ps1
 
 | Вопрос | Ответ | Код |
 |---|---|---|
-| Зачем etcd, если есть PostgreSQL? | Снятие броней должно идти ровно на одном экземпляре. Это выбор лидера, задача консенсуса. etcd работает на Raft: запись засчитана, когда её приняло большинство (2 из 3); без большинства он отказывается писать (CP). | `pkg/election` |
+| Зачем etcd, если есть PostgreSQL? | Снятие броней должно идти ровно на одном экземпляре. Это выбор лидера, задача консенсуса. etcd работает на Raft: запись засчитана, когда её приняло большинство (2 из 3); без большинства он отказывается писать (CP). | `services/inventory-service/internal/election` |
 | Как идут выборы? | Каждый кандидат создаёт ключ с lease (TTL 5 c). Лидер тот, у кого наименьшая ревизия, он продлевает lease. Если он умер, lease истекает, лидером становится следующий. | `election.go` |
 | Зачем fencing token? | Лидер может замереть (GC, пауза VM), потерять lease и не знать об этом. Проснувшись, он запишет как лидер. Токен это ревизия ключа лидера. Каждая запись делает `UPDATE leader_fence SET token=$t WHERE token <= $t`; 0 строк значит есть лидер новее, транзакция откатывается. Проверка в базе, а не в замёрзшем коде. | «Кластер», **Заморозить лидера** |
 | Где ещё консенсус? | Контроллеры Kafka KRaft (Raft). Выборы primary в MongoDB, `writeConcern: majority`. ISR в Kafka при `unclean.leader.election=false`. | |
@@ -137,9 +137,9 @@ pwsh ./scripts/seed.ps1
 | Задача | Шаги |
 |---|---|
 | Поменять TTL брони | `docker-compose.yml`, `HOLD_TTL: 30s`, затем `docker compose up -d inventory-1 inventory-2` |
-| Добавить поле в событие, например `OrderCreated.promo_code` | 1) `events.proto`: `string promo_code = 5;` (новый тег). 2) `make proto`, затем `make proto-breaking` должен пройти. 3) Заполнить в `services/order-service/internal/service/service.go`. 4) `docker compose up -d --build order-service`. Старые consumers работают дальше. |
+| Добавить поле в событие, например `OrderCreated.promo_code` | 1) `events.proto` в `contracts/proto`: `string promo_code = 5;` (новый тег). 2) `make proto` перегенерирует код во всех сервисах, затем `make proto-breaking` должен пройти. 3) Заполнить в `services/order-service/internal/service/service.go`. 4) `docker compose up -d --build order-service`. Старые consumers работают дальше. |
 | Показать, как ловится несовместимость | Поменять тег существующего поля, например `total_kzt = 4` на `6`. `buf breaking` завершается с кодом 100. Нужен `$HOME/go/bin` в `PATH`. |
-| Добавить правило в сагу | `saga.Decide` в `services/order-service/internal/saga/saga.go`, тест в `saga_test.go`, `go test ./services/order-service/...` |
+| Добавить правило в сагу | `saga.Decide` в `services/order-service/internal/saga/saga.go`, тест в `saga_test.go`, `cd services/order-service && go test ./...` |
 | Добавить третий шард | Новый `inventory-shard-2` в compose и третий URL в `SHARD_URLS`. Бакеты станут 0-5, 6-10, 11-15. Данные не переезжают: бакеты 6-7 и 11-15 меняют шард, их товары станут «не найдены». Показывать только на чистом стеке (`down -v`, `up`, `seed.ps1`). |
 | Сделать репликацию синхронной навсегда | `order-db-primary`: добавить `-c synchronous_standby_names=replica_1` |
 | Сменить read preference каталога | `READ_PREFERENCE: primary` у catalog-service: строгое чтение, вся нагрузка на primary |

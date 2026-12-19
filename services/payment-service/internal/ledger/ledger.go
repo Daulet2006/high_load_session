@@ -1,6 +1,8 @@
-// Package ledger implements payments on a double-entry ledger with
-// SERIALIZABLE transactions.
+// Package ledger runs payments on a double-entry ledger in SERIALIZABLE transactions.
 package ledger
+
+// KAFKA: queues payment.events through the outbox
+// DB: tables accounts, ledger_entries, payments
 
 import (
 	"context"
@@ -18,11 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/events"
-	"omnistock/pkg/inbox"
-	"omnistock/pkg/outbox"
-	"omnistock/pkg/pgxx"
+	"omnistock/payment-service/internal/events"
+	eventsv1 "omnistock/payment-service/internal/gen/omnistock/events/v1"
+	"omnistock/payment-service/internal/inbox"
+	"omnistock/payment-service/internal/outbox"
+	"omnistock/payment-service/internal/pgxx"
 )
 
 //go:embed schema.sql
@@ -30,13 +32,11 @@ var schemaSQL string
 
 const producer = "payment-service"
 
-// Chaos is the failure injection of the mock payment provider.
 type Chaos struct {
 	FailRate float64 `json:"failRate"` // 0..1 probability that the card is declined
 	DelayMs  int     `json:"delayMs"`  // provider latency
 }
 
-// Ledger is the payment service.
 type Ledger struct {
 	pool           *pgxpool.Pool
 	initialBalance int64
@@ -45,12 +45,10 @@ type Ledger struct {
 	serialRetries  atomic.Int64
 }
 
-// New creates the ledger.
 func New(pool *pgxpool.Pool, initialBalance int64, chaos Chaos) *Ledger {
 	return &Ledger{pool: pool, initialBalance: initialBalance, chaos: chaos}
 }
 
-// Migrate applies the schema.
 func (l *Ledger) Migrate(ctx context.Context) error {
 	if _, err := l.pool.Exec(ctx, schemaSQL); err != nil {
 		return err
@@ -62,14 +60,12 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 	return err
 }
 
-// Chaos returns the current failure injection.
 func (l *Ledger) Chaos() Chaos {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.chaos
 }
 
-// SetChaos changes the failure injection at runtime.
 func (l *Ledger) SetChaos(c Chaos) {
 	l.mu.Lock()
 	l.chaos = c
@@ -80,14 +76,13 @@ func (l *Ledger) SetChaos(c Chaos) {
 // SerializationRetries is the number of transactions PostgreSQL aborted with 40001.
 func (l *Ledger) SerializationRetries() int64 { return l.serialRetries.Load() }
 
-// balance reads SUM(amount) of an account inside tx.
 func balance(ctx context.Context, tx pgx.Tx, account string) (int64, error) {
 	var b int64
 	err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(amount_kzt), 0) FROM ledger_entries WHERE account_id = $1`, account).Scan(&b)
 	return b, err
 }
 
-// post inserts a balanced ledger transaction: debit `from`, credit `to`.
+// Writes two entries that sum to zero, as the ledger rule requires.
 func post(ctx context.Context, tx pgx.Tx, from, to string, amount int64, kind string, orderID any) error {
 	txID := uuid.New()
 	_, err := tx.Exec(ctx, `INSERT INTO ledger_entries (tx_id, account_id, amount_kzt, kind, order_id)
@@ -95,7 +90,6 @@ func post(ctx context.Context, tx pgx.Tx, from, to string, amount int64, kind st
 	return err
 }
 
-// ensureCustomer opens a wallet with a starting balance the first time a customer pays.
 func (l *Ledger) ensureCustomer(ctx context.Context, tx pgx.Tx, customer string) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO accounts (id, kind) VALUES ($1, 'CUSTOMER') ON CONFLICT DO NOTHING`, customer)
 	if err != nil || tag.RowsAffected() == 0 {
@@ -104,7 +98,7 @@ func (l *Ledger) ensureCustomer(ctx context.Context, tx pgx.Tx, customer string)
 	return post(ctx, tx, "bank", customer, l.initialBalance, "TOPUP", nil)
 }
 
-// HandleCommand processes one PaymentCommand.
+// Handles payment.commands; the inbox makes a re-delivered command a no-op.
 func (l *Ledger) HandleCommand(ctx context.Context, cmd *eventsv1.PaymentCommand, topic string) error {
 	switch p := cmd.Payload.(type) {
 	case *eventsv1.PaymentCommand_Request:
@@ -115,12 +109,8 @@ func (l *Ledger) HandleCommand(ctx context.Context, cmd *eventsv1.PaymentCommand
 	return nil
 }
 
-// charge runs in a SERIALIZABLE transaction: "read balance, then insert a
-// debit" is a check-then-act on a SUM over many rows. There is no single row
-// to lock, so two concurrent payments of one customer could both see enough
-// money (write skew). PostgreSQL's Serializable Snapshot Isolation detects the
-// dangerous read/write dependency and aborts one transaction with 40001; we
-// retry it and it then sees the new balance.
+// charge uses SERIALIZABLE: concurrent payments of one customer could both pass the
+// balance check (write skew), so PostgreSQL aborts one with 40001 and it is retried.
 func (l *Ledger) charge(ctx context.Context, eventID, topic, orderID, customer string, amount int64) error {
 	chaos := l.Chaos()
 	if chaos.DelayMs > 0 { // slow provider; never hold a DB transaction open while waiting for it
@@ -129,6 +119,7 @@ func (l *Ledger) charge(ctx context.Context, eventID, topic, orderID, customer s
 	declined := rand.Float64() < chaos.FailRate
 
 	attempts, err := pgxx.Serializable(ctx, l.pool, func(tx pgx.Tx) error {
+		// Inbox: skip a command already handled (Kafka delivers at least once).
 		first, err := inbox.FirstTime(ctx, tx, eventID, topic)
 		if err != nil || !first {
 			return err
@@ -178,9 +169,9 @@ func (l *Ledger) charge(ctx context.Context, eventID, topic, orderID, customer s
 	return err
 }
 
-// refund reverses a successful payment (saga compensation).
 func (l *Ledger) refund(ctx context.Context, eventID, topic, orderID string) error {
 	_, err := pgxx.Serializable(ctx, l.pool, func(tx pgx.Tx) error {
+		// Inbox: skip a command already handled.
 		first, err := inbox.FirstTime(ctx, tx, eventID, topic)
 		if err != nil || !first {
 			return err
@@ -210,7 +201,6 @@ func (l *Ledger) refund(ctx context.Context, eventID, topic, orderID string) err
 	return err
 }
 
-// Account returns the balance and last entries of an account.
 func (l *Ledger) Account(ctx context.Context, id string) (map[string]any, error) {
 	var bal, n int64
 	err := l.pool.QueryRow(ctx, `SELECT COALESCE(SUM(amount_kzt), 0), count(*) FROM ledger_entries WHERE account_id = $1`, id).Scan(&bal, &n)
@@ -232,7 +222,6 @@ func (l *Ledger) Account(ctx context.Context, id string) (map[string]any, error)
 	return map[string]any{"account": id, "balanceKzt": bal, "entries": n, "last": entries}, err
 }
 
-// Payment returns the payment of an order.
 func (l *Ledger) Payment(ctx context.Context, orderID string) (map[string]any, error) {
 	var pid, customer, status string
 	var reason *string
@@ -246,7 +235,6 @@ func (l *Ledger) Payment(ctx context.Context, orderID string) (map[string]any, e
 		"reason": reason, "amountKzt": amount}, nil
 }
 
-// Audit verifies the global invariants of the ledger.
 func (l *Ledger) Audit(ctx context.Context) (map[string]any, error) {
 	var total, unbalanced, entries int64
 	var byStatus string
@@ -270,11 +258,7 @@ func (l *Ledger) Audit(ctx context.Context) (map[string]any, error) {
 	}, nil
 }
 
-// WriteSkewDemo opens a wallet with `balance` and fires `parallel` concurrent
-// withdrawals of `amount`, each doing "read SUM(balance) -> check -> insert".
-// With READ COMMITTED several see the same old balance and all succeed: the
-// balance goes negative (write skew). With SERIALIZABLE, PostgreSQL aborts the
-// conflicting ones (40001), they retry, and the balance never goes below 0.
+// WriteSkewDemo: READ COMMITTED lets parallel withdrawals overdraw; SERIALIZABLE retries them.
 func (l *Ledger) WriteSkewDemo(ctx context.Context, isolation string, parallel int, balanceKZT, amount int64) (map[string]any, error) {
 	iso := pgx.ReadCommitted
 	if isolation == "serializable" {

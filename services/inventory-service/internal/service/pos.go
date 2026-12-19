@@ -1,5 +1,7 @@
 package service
 
+// DB: till sales, table pos_sales
+
 import (
 	"context"
 	"errors"
@@ -8,19 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"omnistock/pkg/pgxx"
-	"omnistock/services/inventory-service/internal/store"
+	"omnistock/inventory-service/internal/pgxx"
+	"omnistock/inventory-service/internal/store"
 )
 
-// POS (offline till) sale: an immediate, synchronous sale. It is also the
-// live demo of isolation levels and race conditions. Four implementations of
-// "sell qty if enough stock":
-//
-//	naive        READ COMMITTED, read-modify-write    -> LOST UPDATE, oversell
-//	atomic       one conditional UPDATE               -> correct
-//	for_update   SELECT ... FOR UPDATE, then UPDATE   -> correct (pessimistic lock)
-//	serializable read-modify-write in SERIALIZABLE    -> correct, PostgreSQL aborts
-//	             with 40001 on conflict and we retry     (optimistic, SSI)
+// POS sale modes: naive loses updates; atomic, for_update and serializable stay correct.
 const (
 	ModeNaive        = "naive"
 	ModeAtomic       = "atomic"
@@ -28,10 +22,8 @@ const (
 	ModeSerializable = "serializable"
 )
 
-// ErrBadMode is returned for an unknown mode.
 var ErrBadMode = errors.New("mode must be one of naive, atomic, for_update, serializable")
 
-// SaleResult is returned by Sell.
 type SaleResult struct {
 	Mode      string `json:"mode"`
 	SKU       string `json:"sku"`
@@ -40,7 +32,6 @@ type SaleResult struct {
 	Shard     int    `json:"shard"`
 }
 
-// Sell performs a POS sale with the chosen concurrency-control strategy.
 func (s *Service) Sell(ctx context.Context, sku string, qty int32, mode string) (SaleResult, error) {
 	sh := s.shardOf(sku)
 	res := SaleResult{Mode: mode, SKU: sku, Attempts: 1, Shard: sh.ID}
@@ -81,10 +72,7 @@ func (s *Service) Sell(ctx context.Context, sku string, qty int32, mode string) 
 	return res, ErrBadMode
 }
 
-// readModifyWrite reads the counters into the application, checks them, and
-// writes the computed values back. Without a lock or SERIALIZABLE, two
-// concurrent sales both read available=5 and both write 4: one sale is lost
-// from the counter although both pos_sales rows exist.
+// Read-modify-write: two concurrent sales read the same value and one update is lost.
 func readModifyWrite(ctx context.Context, tx pgx.Tx, sku string, qty int32, lock string,
 	res *SaleResult, record func(pgx.Tx) error) error {
 	var avail, sold int32
@@ -116,7 +104,6 @@ func readModifyWrite(ctx context.Context, tx pgx.Tx, sku string, qty int32, lock
 	return record(tx)
 }
 
-// Audit compares what the counters say with what really happened.
 type Audit struct {
 	SKU          string `json:"sku"`
 	Received     int32  `json:"received"`
@@ -131,9 +118,7 @@ type Audit struct {
 	InvariantsOK bool   `json:"invariantsOk"`
 }
 
-// Audit checks invariants for one sku:
-//   - received = available + reserved + sold
-//   - real items sold (pos rows + committed orders) = sold counter <= received
+// Audit checks received = available + reserved + sold, and sold counter = real sales.
 func (s *Service) Audit(ctx context.Context, sku string) (Audit, error) {
 	a := Audit{SKU: sku}
 	err := s.shardOf(sku).Pool.QueryRow(ctx, `

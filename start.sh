@@ -1,7 +1,6 @@
 #!/bin/sh
-# OmniStock: build, start and seed the whole stack. macOS (zsh) and Linux (bash).
-#   ./start.sh        or   sh start.sh
-# Needs only Docker and curl. Stop and delete data: docker compose down -v
+# Build, start and seed the whole stack. Usage: ./start.sh
+# Needs Docker and curl. Stop and delete data: docker compose down -v
 set -e
 cd "$(dirname "$0")"
 INV=http://localhost:8082

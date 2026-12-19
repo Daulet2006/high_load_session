@@ -1,7 +1,6 @@
 #Requires -Version 5.1
-# Synchronous vs asynchronous replication (CAP in practice).
-# In sync mode a COMMIT returns only after the replica confirmed the WAL: no
-# data loss on primary failure, but if the replica is down, writes BLOCK.
+# Sync replication: writes block when the replica is down.
+# Run: scripts\run.cmd chaos\sync-replication
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

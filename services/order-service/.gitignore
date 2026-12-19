@@ -1,0 +1,6 @@
+/order-service
+*.exe
+*.test
+.env
+.idea/
+.vscode/

@@ -1,10 +1,7 @@
 #Requires -Version 5.1
 <#
-  OmniStock: guided demo for the defense.
-    run.cmd demo   or   ./run.sh demo   # step by step (Enter between steps)
-    run.cmd demo -NoPause                # everything at once
-    run.cmd demo -From 5                 # start at step 5
-  Failure scenarios live in scripts/chaos/*.ps1.
+  Guided demo. Usage: scripts\run.cmd demo   or   ./scripts/run.sh demo
+  Options: -NoPause (no Enter between steps), -From 5 (start at step 5)
 #>
 param([switch]$NoPause, [int]$From = 1)
 $Global:NoPause = $NoPause
@@ -12,7 +9,6 @@ $Global:NoPause = $NoPause
 
 function Want([int]$n) { return $n -ge $From }
 
-# ---------------------------------------------------------------------------
 if (Want 1) {
     Step '1. Topology: 24 containers, database per service'
     docker compose -f "$Root/docker-compose.yml" ps --format 'table {{.Name}}\t{{.Status}}'
@@ -23,7 +19,6 @@ if (Want 1) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 2) {
     Step '2. Happy path: order -> reserve -> pay -> confirm (saga over Kafka)'
     Note 'POST /orders (REST/JSON). order-service calls inventory over gRPC for prices, then writes order + outbox in ONE transaction'
@@ -48,7 +43,6 @@ if (Want 2) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 3) {
     Step '3. Idempotency: retries never create a second order'
     $key = "demo-" + [guid]::NewGuid()
@@ -63,7 +57,6 @@ if (Want 3) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 4) {
     Step '4. Saga compensation: payment declined -> stock released'
     Api POST "$($Urls.Payment)/admin/chaos" @{ failRate = 1.0; delayMs = 0 } | Out-Null
@@ -77,7 +70,6 @@ if (Want 4) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 5) {
     Step '5. Transactions: isolation levels and race conditions (POS sales, 100 concurrent buyers, stock 50)'
     Note 'naive = SELECT, check in Go, UPDATE with computed value (READ COMMITTED)'
@@ -89,7 +81,6 @@ if (Want 5) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 6) {
     Step '6. Write skew on the ledger: 20 parallel withdrawals of 100 from a balance of 1000'
     $rc = Api POST "$($Urls.Payment)/admin/write-skew-demo?isolation=read_committed" -Quiet
@@ -103,7 +94,6 @@ if (Want 6) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 7) {
     Step '7. Flash sale through the whole system: 1000 buyers, 50 units'
     Run-K6 'flash-sale.js'
@@ -112,7 +102,6 @@ if (Want 7) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 8) {
     Step '8. Replication: primary -> streaming replica, read-your-writes'
     Show (Api GET "$($Urls.Order)/admin/replication" -Quiet).primary.replicas
@@ -123,7 +112,6 @@ if (Want 8) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 9) {
     Step '9. Partitioning: inventory shards, table partitions, Kafka partitions'
     foreach ($sku in 'IPHONE-15', 'PS5-SLIM') {
@@ -144,11 +132,10 @@ if (Want 9) {
     Wait-Demo
 }
 
-# ---------------------------------------------------------------------------
 if (Want 10) {
     Step '10. Encoding: JSON vs Protobuf, schema evolution'
-    if (Get-Command go -ErrorAction SilentlyContinue) { Push-Location $Root; go run ./tools/encbench; Pop-Location }
-    else { docker run --rm -v "$($HostRoot):/src" -w /src golang:1.27-alpine go run ./tools/encbench }   # no Go installed
+    if (Get-Command go -ErrorAction SilentlyContinue) { Push-Location "$Root/contracts"; go run ./encbench; Pop-Location }
+    else { docker run --rm -v "$($HostRoot)/contracts:/src" -w /src golang:1.27-alpine go run ./encbench }   # no Go installed
     Note 'Console http://localhost:8090 shows the decoded events; Kafka UI (docker compose --profile tools up -d kafka-ui, :8080) shows the raw protobuf bytes'
     Wait-Demo
 }

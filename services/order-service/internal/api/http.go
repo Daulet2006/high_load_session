@@ -8,14 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"omnistock/pkg/httpx"
-	"omnistock/services/order-service/internal/service"
-	"omnistock/services/order-service/internal/store"
+	"omnistock/order-service/internal/httpx"
+	"omnistock/order-service/internal/service"
+	"omnistock/order-service/internal/store"
 )
 
 type handler struct{ svc *service.Service }
 
-// New builds the router.
 func New(svc *service.Service) http.Handler {
 	h := &handler{svc}
 	mux := http.NewServeMux()
@@ -46,7 +45,6 @@ func (h *handler) fail(w http.ResponseWriter, err error) {
 	}
 }
 
-// create: POST /orders with header Idempotency-Key.
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 200 {
@@ -73,7 +71,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"order": res.Order, "writeLsn": res.WriteLSN})
 }
 
-// get: GET /orders/{id}?consistency=eventual|ryw|strong&minLsn=0/3000060
+// Replica read, except strong (primary) or ryw when the replica lags minLsn.
 func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	consistency := q.Get("consistency")
@@ -95,7 +93,6 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"servedBy": res.ServedBy, "consistency": consistency, "order": res.Order})
 }
 
-// list: GET /orders?status=&customer=&channel=&limit=&cursor=<createdAt>|<id>
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := store.ListFilter{Status: q.Get("status"), Customer: q.Get("customer"),

@@ -1,8 +1,6 @@
 #Requires -Version 5.1
-# Timeouts in a saga. payment-service is down, so the stock hold (TTL 30s)
-# expires and the order is cancelled. When payment-service comes back it
-# processes the queued command from Kafka and charges the customer; the saga
-# sees a payment for a cancelled order and issues a refund (compensation).
+# Late payment: the order is cancelled, then the payment is refunded.
+# Run: scripts\run.cmd chaos\late-payment
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

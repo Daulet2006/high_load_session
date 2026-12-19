@@ -1,6 +1,6 @@
 'use strict';
 
-/* ---------------------------------------------------------------- helpers */
+/* helpers */
 const $ = (s, root = document) => root.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -23,7 +23,6 @@ function el(tag, attrs, ...kids) {
   return n;
 }
 
-// put replaces the children of node, skipping empty values.
 function put(node, ...kids) {
   node.replaceChildren(...kids.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
 }
@@ -58,14 +57,13 @@ function clock(d) {
   return `${p(x.getHours())}:${p(x.getMinutes())}:${p(x.getSeconds())}.${p(x.getMilliseconds(), 3)}`;
 }
 
-// loc reads a localized field of an OpenAPI object (x-i18n extension).
 function loc(obj, field) {
   if (!obj) return '';
   const tr = obj['x-i18n'] && obj['x-i18n'][LANG];
   return (tr && tr[field] !== undefined ? tr[field] : obj[field]) ?? '';
 }
 
-/* ---------------------------------------------------------------- model */
+/* model */
 const SERVICES = ['order', 'inventory-1', 'inventory-2', 'payment', 'catalog', 'channel-sync', 'marketplace'];
 
 // Diagram nodes, SVG coordinates in a 1000 x 440 view.
@@ -105,7 +103,7 @@ const EVENT_NAMES = {
 };
 const eventName = (e) => EVENT_NAMES[e.type] || (e.type ? e.type.split('.')[0] : e.topic);
 
-/* ---------------------------------------------------------------- diagram */
+/* diagram */
 const diagram = $('#diagram');
 const nodeEls = {};
 const binEls = {};
@@ -254,7 +252,6 @@ const HTTP_PATHS = {
   webhook: [[920, 64], [920, 112]],
   syncToOrder: [[840, 184], [840, 204], [170, 204], [170, 184]],
 };
-// clientState shows on the Customers box what the customer is doing right now.
 let clientTimer;
 function clientState(key, vars, busy) {
   const n = nodeEls.clients;
@@ -282,7 +279,7 @@ async function animateHttp(kind) {
   hit(nodeEls.inventory.g);
 }
 
-/* ---------------------------------------------------------------- event feed */
+/* event feed */
 const feedEl = $('#feed');
 const feedFilter = $('#feed-filter');
 const entries = [];
@@ -396,7 +393,7 @@ function connectEvents() {
   es.addEventListener('event', (m) => onKafka(JSON.parse(m.data), true));
 }
 
-/* ---------------------------------------------------------------- HTTP through the console proxy */
+/* HTTP through the console proxy */
 async function api(method, url, opts = {}) {
   const { body, headers = {}, quiet = false } = opts;
   const t0 = performance.now();
@@ -425,7 +422,7 @@ async function api(method, url, opts = {}) {
   return res;
 }
 
-/* ---------------------------------------------------------------- health, brokers, leader */
+/* health, brokers, leader */
 let health = {};
 let kafkaState = null;
 let leaderState = [];
@@ -481,7 +478,7 @@ async function pollLeader() {
   if (view === 'cluster') renderLeader();
 }
 
-/* ---------------------------------------------------------------- scenarios */
+/* scenarios */
 const skuSel = $('#f-sku');
 let products = [];
 let lastOrder = { id: '', lsn: '' };
@@ -530,7 +527,7 @@ async function stockOf(sku) {
   };
 }
 
-/* journey: state of the last scenario, redrawn on every change and on language switch */
+/* journey: state of the last scenario, redrawn on every change */
 let J = null;
 let jGen = 0;
 
@@ -554,9 +551,7 @@ function stockTable(sku, before, after) {
   ];
 }
 
-/* Sequence diagram of one order. Lanes are the participants; rows are what
-   happened, in time order, with real times measured from the first request.
-   It answers "does the customer wait for all of this?": no, only for row 3. */
+/* Sequence diagram of one order: lanes are participants, rows are steps in time order. */
 const LANES = [
   { id: 'client', x: 90 }, { id: 'order', x: 300, name: 'order', sub: 'q.orderSub' },
   { id: 'kafka', x: 520, name: 'Kafka', sub: 'q.kafkaSub' },
@@ -594,7 +589,6 @@ function drawSequence(J) {
   const height = yOf(rows.length) + (final ? 6 : 30);
   const root = svg('svg', { viewBox: `0 0 1000 ${height}`, class: 'seq', role: 'img', 'aria-label': t('q.title') });
 
-  // lanes
   for (const l of LANES) {
     const who = l.id === 'client';
     root.append(svg('line', { x1: l.x, y1: top - 8, x2: l.x, y2: height, class: 'lane-line' }));
@@ -870,7 +864,7 @@ async function syncOutage() {
   paintOutage();
 }
 
-/* ---------------------------------------------------------------- API reference (OpenAPI 3) */
+/* API reference (OpenAPI 3) */
 let spec = null;
 const ops = [];
 let curOp = null;
@@ -1070,7 +1064,7 @@ function showOp(o) {
   updateCurl();
 }
 
-/* ---------------------------------------------------------------- cluster */
+/* cluster */
 function card(id, title, lede, ...content) {
   put($(id), el('h2', {}, t(title)), lede ? el('p', { class: 'lede' }, t(lede)) : null, content);
 }
@@ -1244,7 +1238,7 @@ async function renderCluster() {
   renderLeader();
 }
 
-/* ---------------------------------------------------------------- tabs, language, timers */
+/* tabs, language, timers */
 let view = 'flow';
 function openView(name) {
   if (!document.getElementById('view-' + name)) name = 'flow';

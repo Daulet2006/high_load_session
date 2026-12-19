@@ -1,18 +1,21 @@
 // Package messaging turns Kafka messages into service calls.
 package messaging
 
+// KAFKA: handles order.events
+
 import (
 	"context"
 
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/kafkax"
-	"omnistock/services/inventory-service/internal/service"
+	eventsv1 "omnistock/inventory-service/internal/gen/omnistock/events/v1"
+	"omnistock/inventory-service/internal/kafkax"
+	"omnistock/inventory-service/internal/service"
 )
 
-// OrderEvents handles the order.events topic (the saga steps that concern stock).
+// OrderEvents reserves, commits or releases stock; nil commits the offset.
+// Duplicate deliveries are safe: reservation rows record what was done.
 func OrderEvents(svc *service.Service) kafkax.Handler {
 	return func(ctx context.Context, m kafka.Message) error {
 		var ev eventsv1.OrderEvent
@@ -27,7 +30,7 @@ func OrderEvents(svc *service.Service) kafkax.Handler {
 		case *eventsv1.OrderEvent_Cancelled:
 			return svc.Release(ctx, ev.OrderId, items(p.Cancelled.Items))
 		default:
-			return nil // unknown/new event kind from a newer producer: ignore (forward compatibility)
+			return nil // unknown kind from a newer producer: ignore
 		}
 	}
 }

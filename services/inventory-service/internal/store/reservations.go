@@ -1,5 +1,7 @@
 package store
 
+// DB: tables reservations and leader_fence
+
 import (
 	"context"
 	"time"
@@ -7,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Reservation statuses.
 const (
 	StatusActive    = "ACTIVE"    // stock is held for the order
 	StatusCommitted = "COMMITTED" // order paid: held stock became sold
@@ -16,7 +17,6 @@ const (
 	StatusRejected  = "REJECTED"  // marker: this order could not be reserved
 )
 
-// Reservation is one held line of an order.
 type Reservation struct {
 	OrderID   string
 	SKU       string
@@ -25,8 +25,7 @@ type Reservation struct {
 	ExpiresAt time.Time
 }
 
-// LockOrderReservations returns the order's rows on this shard, locked
-// FOR UPDATE so concurrent handlers of the same order are serialised.
+// FOR UPDATE serialises concurrent handlers of the same order.
 func LockOrderReservations(ctx context.Context, tx pgx.Tx, orderID string) (map[string]Reservation, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT order_id::text, sku, qty, status, expires_at FROM reservations
@@ -51,8 +50,7 @@ func scanReservation(row pgx.CollectableRow) (Reservation, error) {
 	return r, err
 }
 
-// InsertReservation creates a reservation row. ON CONFLICT DO NOTHING keeps it
-// idempotent.
+// ON CONFLICT DO NOTHING makes a re-delivered event harmless.
 func InsertReservation(ctx context.Context, tx pgx.Tx, orderID, sku string, qty int32, status string, expiresAt time.Time) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO reservations (order_id, sku, qty, status, expires_at)
@@ -61,16 +59,13 @@ func InsertReservation(ctx context.Context, tx pgx.Tx, orderID, sku string, qty 
 	return err
 }
 
-// SetStatus moves a reservation to a new status.
 func SetStatus(ctx context.Context, tx pgx.Tx, orderID, sku, status string) error {
 	_, err := tx.Exec(ctx, `UPDATE reservations SET status = $3, updated_at = now()
 		WHERE order_id = $1 AND sku = $2`, orderID, sku, status)
 	return err
 }
 
-// LockExpired picks ACTIVE holds whose time is over. It uses the partial index
-// reservations_active_expiry_idx. SKIP LOCKED: rows being handled by an order
-// event right now are skipped and retried on the next tick.
+// SKIP LOCKED skips holds an order event is handling; they are retried next tick.
 func LockExpired(ctx context.Context, tx pgx.Tx, limit int) ([]Reservation, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT order_id::text, sku, qty, status, expires_at FROM reservations
@@ -83,9 +78,7 @@ func LockExpired(ctx context.Context, tx pgx.Tx, limit int) ([]Reservation, erro
 	return pgx.CollectRows(rows, scanReservation)
 }
 
-// CheckFence accepts the write only if token >= the highest token seen by this
-// shard, and records it. The UPDATE also locks the fence row until commit, so
-// two "leaders" can never run the expirer on one shard at the same time.
+// Fencing: reject tokens below the highest seen; the UPDATE lock stops two leaders at once.
 func CheckFence(ctx context.Context, tx pgx.Tx, resource string, token int64, holder string) error {
 	tag, err := tx.Exec(ctx, `
 		UPDATE leader_fence SET token = $2, holder = $3, updated_at = now()
@@ -99,7 +92,6 @@ func CheckFence(ctx context.Context, tx pgx.Tx, resource string, token int64, ho
 	return nil
 }
 
-// FenceToken returns the highest token stored for resource.
 func FenceToken(ctx context.Context, tx pgx.Tx, resource string) (int64, string, error) {
 	var t int64
 	var holder *string

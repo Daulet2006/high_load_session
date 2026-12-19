@@ -1,0 +1,6 @@
+/catalog-service
+*.exe
+*.test
+.env
+.idea/
+.vscode/

@@ -1,6 +1,7 @@
-// Package store is the persistence layer of order-service. Writes always go
-// to the primary. Reads can go to the streaming replica.
+// Package store writes to the primary and reads from the replica.
 package store
+
+// DB: queries on orders; creates tables from schema.sql
 
 import (
 	"context"
@@ -11,23 +12,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"omnistock/pkg/inbox"
-	"omnistock/pkg/outbox"
+	"omnistock/order-service/internal/inbox"
+	"omnistock/order-service/internal/outbox"
 )
 
 //go:embed schema.sql
 var schemaSQL string
 
-// ErrNotFound is returned when an order does not exist (on the node asked).
 var ErrNotFound = errors.New("order not found")
 
-// Store holds the two connection pools.
 type Store struct {
 	Primary *pgxpool.Pool
 	Replica *pgxpool.Pool
 }
 
-// Migrate creates the schema on the primary.
 func (s *Store) Migrate(ctx context.Context) error {
 	for _, ddl := range []string{schemaSQL, outbox.Schema, inbox.Schema} {
 		if _, err := s.Primary.Exec(ctx, ddl); err != nil {
@@ -37,14 +35,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// Item is an order line.
 type Item struct {
 	SKU      string `json:"sku"`
 	Qty      int32  `json:"qty"`
 	PriceKZT int64  `json:"priceKzt"`
 }
 
-// Order is the aggregate.
 type Order struct {
 	ID           string    `json:"id"`
 	Channel      string    `json:"channel"`
@@ -60,7 +56,6 @@ type Order struct {
 	Items        []Item    `json:"items,omitempty"`
 }
 
-// Querier is satisfied by pools and transactions.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -79,7 +74,7 @@ func scanOrder(row pgx.Row) (*Order, error) {
 	return o, err
 }
 
-// GetOrder loads an order with its items. lock=true adds FOR UPDATE (tx only).
+// lock=true adds FOR UPDATE so saga steps on one order run in turn.
 func GetOrder(ctx context.Context, q Querier, id string, lock bool) (*Order, error) {
 	sql := `SELECT ` + orderCols + ` FROM orders WHERE id = $1`
 	if lock {
@@ -97,17 +92,14 @@ func GetOrder(ctx context.Context, q Querier, id string, lock bool) (*Order, err
 	return o, err
 }
 
-// ListFilter is the input of ListOrders.
 type ListFilter struct {
 	Status, Customer, Channel string
 	Limit                     int
-	// Keyset pagination cursor: created_at and id of the last row seen.
-	AfterCreated *time.Time
-	AfterID      string
+	AfterCreated              *time.Time
+	AfterID                   string
 }
 
-// ListOrders uses keyset pagination: "WHERE (created_at, id) < (cursor)"
-// instead of OFFSET, so page 1000 costs the same as page 1.
+// Keyset pagination: page 1000 costs the same as page 1 (no OFFSET).
 func ListOrders(ctx context.Context, q Querier, f ListFilter) ([]*Order, error) {
 	rows, err := q.Query(ctx, `SELECT `+orderCols+` FROM orders
 		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR customer = $2) AND ($3 = '' OR channel = $3)
@@ -127,7 +119,6 @@ func nullUUID(s string) any {
 	return s
 }
 
-// History returns the status timeline of an order.
 func History(ctx context.Context, q Querier, id string) ([]map[string]any, error) {
 	rows, err := q.Query(ctx, `SELECT COALESCE(from_status, ''), to_status, cause, at
 		FROM order_history WHERE order_id = $1 ORDER BY id`, id)
@@ -142,7 +133,7 @@ func History(ctx context.Context, q Querier, id string) ([]map[string]any, error
 	})
 }
 
-// Stats aggregates orders by channel and status (GROUP BY ... ROLLUP).
+// ROLLUP adds per-channel and grand totals.
 func Stats(ctx context.Context, q Querier) ([]map[string]any, error) {
 	rows, err := q.Query(ctx, `
 		SELECT COALESCE(channel, 'ALL'), COALESCE(status, 'ALL'), count(*), COALESCE(sum(total_kzt), 0)

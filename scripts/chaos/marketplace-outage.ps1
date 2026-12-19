@@ -1,7 +1,6 @@
 #Requires -Version 5.1
-# Partial failure of an external dependency: Kaspi API is down.
-# timeout -> retry with backoff+jitter -> circuit breaker OPEN -> dead-letter queue.
-# Other channels are not affected. After recovery the DLQ is replayed.
+# Kaspi outage: retries, circuit breaker, dead-letter queue, then replay.
+# Run: scripts\run.cmd chaos\marketplace-outage
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

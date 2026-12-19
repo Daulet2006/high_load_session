@@ -1,7 +1,6 @@
 #Requires -Version 5.1
-# MongoDB replica set: the primary is killed, the two secondaries hold an election
-# (majority 2 of 3) and one becomes primary. writeConcern=majority means no
-# acknowledged write is lost.
+# MongoDB primary killed: a new primary is elected, no acked write lost.
+# Run: scripts\run.cmd chaos\mongo-failover
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

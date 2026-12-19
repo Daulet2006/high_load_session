@@ -1,12 +1,7 @@
-// Package catalog is the read side (CQRS) of OmniStock: a denormalised
-// document per product in a MongoDB replica set, built from events.
-//
-// Why a separate read model? The write side (inventory) is normalised,
-// sharded by sku and optimised for correct, contended updates. Shoppers need
-// something else: full-text search, filters on arbitrary attributes, facets.
-// Each side uses the data model that fits its queries, and the read side is
-// eventually consistent with the write side (lag = Kafka + this consumer).
+// Package catalog is the MongoDB read model: one search document per product.
 package catalog
+
+// DB: MongoDB collection of products
 
 import (
 	"context"
@@ -21,22 +16,16 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
+	eventsv1 "omnistock/catalog-service/internal/gen/omnistock/events/v1"
 )
 
-// Catalog wraps the products collection.
 type Catalog struct {
 	client *mongo.Client
 	coll   *mongo.Collection
 	rp     *readpref.ReadPref
 }
 
-// Open connects to the replica set.
-//   - writeConcern majority: a write is acknowledged only when most nodes
-//     have it, so it survives a primary failover (no rollback).
-//   - readConcern majority: reads only return majority-committed data.
-//   - readPreference (e.g. secondaryPreferred): spreads reads over replicas;
-//     the price is that a secondary may be slightly behind.
+// Open uses majority write/read concern; reads follow readPref (a secondary may lag).
 func Open(ctx context.Context, uri, db, readPref string) (*Catalog, error) {
 	mode, err := readpref.ModeFromString(readPref)
 	if err != nil {
@@ -66,7 +55,6 @@ func Open(ctx context.Context, uri, db, readPref string) (*Catalog, error) {
 	return nil, err
 }
 
-// Close disconnects.
 func (c *Catalog) Close(ctx context.Context) { _ = c.client.Disconnect(ctx) }
 
 func (c *Catalog) ensureIndexes(ctx context.Context) error {
@@ -83,12 +71,7 @@ func (c *Catalog) ensureIndexes(ctx context.Context) error {
 	return err
 }
 
-// ApplyProduct upserts product data if the event is newer than what we have.
-//
-// Idempotent and order-insensitive: the filter only matches a document with
-// an older version (or no version yet). For a stale or duplicate event, the
-// filter matches nothing, the upsert tries to INSERT a document with the same
-// _id and gets a duplicate-key error, which means "already up to date".
+// ApplyProduct upserts by version; stale or duplicate events hit a duplicate-key error and are skipped.
 func (c *Catalog) ApplyProduct(ctx context.Context, ev *eventsv1.ProductUpserted) error {
 	attrs := bson.M{}
 	for k, v := range ev.Attributes {
@@ -100,7 +83,6 @@ func (c *Catalog) ApplyProduct(ctx context.Context, ev *eventsv1.ProductUpserted
 	})
 }
 
-// ApplyStock updates the stock part of the document (versioned the same way).
 func (c *Catalog) ApplyStock(ctx context.Context, ev *eventsv1.StockChanged) error {
 	return c.versionedUpsert(ctx, ev.Sku, "stock.version", ev.Version, bson.M{
 		"sku": ev.Sku,
@@ -129,7 +111,6 @@ func (c *Catalog) versionedUpsert(ctx context.Context, sku, versionField string,
 	return nil
 }
 
-// Query is the search input.
 type Query struct {
 	Text, Category     string
 	MinPrice, MaxPrice int64
@@ -139,7 +120,6 @@ type Query struct {
 	Limit              int64
 }
 
-// Search builds a Mongo query document from the filters.
 func (c *Catalog) Search(ctx context.Context, q Query) ([]bson.M, error) {
 	filter := bson.M{"name": bson.M{"$exists": true}}
 	if q.Text != "" {
@@ -182,15 +162,13 @@ func (c *Catalog) Search(ctx context.Context, q Query) ([]bson.M, error) {
 	return out, err
 }
 
-// Get returns one product document.
 func (c *Catalog) Get(ctx context.Context, sku string) (bson.M, error) {
 	var doc bson.M
 	err := c.coll.FindOne(ctx, bson.M{"_id": sku}).Decode(&doc)
 	return doc, err
 }
 
-// Facets runs an aggregation pipeline: counts per category and brand, price
-// buckets, and stock totals, all in one round trip ($facet).
+// Facets counts categories, brands and price buckets in one $facet query.
 func (c *Catalog) Facets(ctx context.Context, category string) (bson.M, error) {
 	match := bson.M{"name": bson.M{"$exists": true}}
 	if category != "" {
@@ -269,5 +247,4 @@ func (c *Catalog) ReplicaSet(ctx context.Context) (bson.M, error) {
 		"readPreference": c.rp.Mode().String(), "writeConcern": "majority", "readConcern": "majority"}, nil
 }
 
-// Describe returns a short string for logs.
 func (c *Catalog) Describe() string { return fmt.Sprintf("products(readPref=%s)", c.rp.Mode()) }

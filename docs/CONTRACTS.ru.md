@@ -2,7 +2,7 @@
 
 [English](CONTRACTS.md) | **Русский** | [Қазақша](CONTRACTS.kk.md)
 
-Источники: события в [`events.proto`](../proto/omnistock/events/v1/events.proto), gRPC в [`inventory.proto`](../proto/omnistock/inventory/v1/inventory.proto), REST в [`openapi.json`](../services/console/web/static/openapi.json) (его же можно листать в консоли на вкладке API).
+Источники: события в [`events.proto`](../contracts/proto/omnistock/events/v1/events.proto), gRPC в [`inventory.proto`](../contracts/proto/omnistock/inventory/v1/inventory.proto), REST в [`openapi.json`](../services/console/web/static/openapi.json) (его же можно листать в консоли на вкладке API).
 
 ## Содержание
 
@@ -72,7 +72,7 @@
 | Теги полей не переиспользуются и не перенумеровываются, тип поля не меняется | старые данные остаются читаемыми |
 | Новое поле получает новый тег, например `StockChanged.warehouse = 7` | старые consumers его пропускают (forward), новые видят значение по умолчанию в старых сообщениях (backward) |
 | Новый тип события это новый вариант `oneof` | старые consumers получают пустой payload и пропускают его |
-| `make proto-breaking` запускает `buf breaking --against proto/baseline.binpb` | несовместимое изменение падает до коммита |
+| `make proto-breaking` запускает `cd contracts && buf breaking --against proto/baseline.binpb` | несовместимое изменение падает до коммита |
 
 ## REST API
 

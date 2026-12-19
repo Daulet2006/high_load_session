@@ -1,7 +1,4 @@
-/* OmniStock console. "Warehouse floor" look: Bahnschrift (DIN-like signage
-   face shipped with Windows), safety yellow as the only accent.
-   Light and dark themes share every rule; only the variables change.
-   The theme attribute sits on <html>, so the derived colors follow it. */
+/* OmniStock console: warehouse-floor look. Light and dark themes only change the variables. */
 :root {
   color-scheme: light;
   --page: #e4e8e5;
@@ -75,7 +72,7 @@ code, pre, .mono { font-family: var(--mono); font-size: .88em; }
 :focus-visible { outline: 3px solid var(--safety); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
-/* ---------------- header ---------------- */
+/* header */
 .top {
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; gap: 28px;
@@ -113,7 +110,7 @@ main { padding: 20px 24px 48px; max-width: 1640px; margin: 0 auto; }
 .view { display: none; }
 .view.on { display: block; }
 
-/* ---------------- panels ---------------- */
+/* panels */
 .panel {
   background: var(--panel);
   border: 1px solid var(--rule);
@@ -127,7 +124,7 @@ h3 { margin: 18px 0 8px; font-size: 15px; font-weight: 600; }
 .muted { color: var(--steel); }
 .small { font-size: 13px; }
 
-/* ---------------- live flow ---------------- */
+/* live flow */
 .flow { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 18px; align-items: start; }
 .flow-main { display: grid; gap: 18px; }
 #diagram { width: 100%; height: auto; display: block; margin-top: 6px; }
@@ -276,7 +273,7 @@ pre.json {
 .j-bool { color: #ff9b8f; }
 .j-null { color: #8a96a3; }
 
-/* ---------------- API ---------------- */
+/* API */
 .api { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 18px; align-items: start; }
 .api-nav { position: sticky; top: 78px; max-height: calc(100vh - 98px); overflow-y: auto; padding: 14px; }
 .api-nav input { width: 100%; margin-bottom: 6px; }
@@ -326,7 +323,7 @@ textarea.body { width: 100%; max-width: 726px; min-height: 150px; font-family: v
 details.more { margin-top: 18px; }
 details.more summary { cursor: pointer; font-weight: 600; }
 
-/* ---------------- cluster ---------------- */
+/* cluster */
 .cluster { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 18px; align-items: start; }
 .span-12 { grid-column: span 12; }
 .span-6 { grid-column: span 6; }

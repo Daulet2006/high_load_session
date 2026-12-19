@@ -1,8 +1,6 @@
--- payment-service: double-entry ledger.
--- Money is never stored as a mutable "balance" column. Every movement is a
--- ledger transaction made of entries whose amounts sum to zero (what leaves
--- one account enters another). A balance is SUM(amount) of an account.
+-- Double-entry ledger: no mutable balance; balance = SUM(amount) of an account.
 
+-- Customer, merchant and bank accounts.
 CREATE TABLE IF NOT EXISTS accounts (
     id         TEXT PRIMARY KEY,
     kind       TEXT        NOT NULL CHECK (kind IN ('CUSTOMER', 'MERCHANT', 'BANK')),
@@ -10,6 +8,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 INSERT INTO accounts (id, kind) VALUES ('merchant', 'MERCHANT'), ('bank', 'BANK') ON CONFLICT DO NOTHING;
 
+-- One row per movement; entries of one tx_id sum to zero.
 CREATE TABLE IF NOT EXISTS ledger_entries (
     id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     tx_id      UUID        NOT NULL,
@@ -22,9 +21,7 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 CREATE INDEX IF NOT EXISTS ledger_account_idx ON ledger_entries (account_id);
 CREATE INDEX IF NOT EXISTS ledger_tx_idx      ON ledger_entries (tx_id);
 
--- Invariant enforced by the database itself: every ledger transaction is
--- balanced. A DEFERRED constraint trigger checks it at COMMIT time, after all
--- entries of the transaction are inserted.
+-- Deferred trigger: checked at COMMIT that each ledger tx sums to zero.
 CREATE OR REPLACE FUNCTION ledger_check_balanced() RETURNS trigger AS $$
 BEGIN
     IF (SELECT SUM(amount_kzt) FROM ledger_entries WHERE tx_id = NEW.tx_id) <> 0 THEN
@@ -40,8 +37,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- One payment per order (PK = order_id): a duplicate PaymentRequested cannot
--- charge the customer twice.
+-- PK order_id: a duplicate PaymentRequested cannot charge the customer twice.
 CREATE TABLE IF NOT EXISTS payments (
     order_id   UUID PRIMARY KEY,
     payment_id UUID        NOT NULL UNIQUE,

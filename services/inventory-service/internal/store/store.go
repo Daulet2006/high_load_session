@@ -1,6 +1,8 @@
-// Package store contains all SQL of inventory-service. Functions take a
-// pgx.Tx so the caller decides the transaction boundaries.
+// Package store holds all inventory SQL; callers own the transaction.
 package store
+
+// KAFKA: queues events through the outbox
+// DB: tables products, stock, stock_movements
 
 import (
 	"context"
@@ -12,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/events"
-	"omnistock/pkg/inbox"
-	"omnistock/pkg/outbox"
+	"omnistock/inventory-service/internal/events"
+	eventsv1 "omnistock/inventory-service/internal/gen/omnistock/events/v1"
+	"omnistock/inventory-service/internal/inbox"
+	"omnistock/inventory-service/internal/outbox"
 )
 
 //go:embed schema.sql
@@ -23,24 +25,19 @@ var schemaSQL string
 
 const producer = "inventory-service"
 
-// ErrInsufficient means the conditional UPDATE matched no row: not enough stock.
 var ErrInsufficient = errors.New("insufficient stock")
 
-// ErrNotFound means the sku does not exist on its shard.
 var ErrNotFound = errors.New("not found")
 
-// ErrFenced means a write carried a fencing token older than the newest leader's.
 var ErrFenced = errors.New("fenced: stale leader token")
 
-// Shard is one PostgreSQL database holding a subset of the skus.
 type Shard struct {
 	ID   int
 	Name string
 	Pool *pgxpool.Pool
 }
 
-// Migrate applies the schema and creates monthly partitions around now.
-// An advisory lock serialises the DDL when several instances start together.
+// Migrate applies the schema and monthly partitions; an advisory lock serialises startup DDL.
 func (s *Shard) Migrate(ctx context.Context) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -70,7 +67,6 @@ func (s *Shard) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// StockRow is the state of one sku after a change.
 type StockRow struct {
 	SKU       string `json:"sku"`
 	Warehouse string `json:"warehouse"`
@@ -81,26 +77,15 @@ type StockRow struct {
 	Version   int64  `json:"version"`
 }
 
-// Delta is a change of the stock counters.
 type Delta struct {
 	Available, Reserved, Sold, Received int32
 	Reason                              string
-	OrderID                             string // optional
-	FencingToken                        int64  // optional
+	OrderID                             string
+	FencingToken                        int64
 }
 
-// ApplyDelta is the heart of the inventory: ONE atomic conditional UPDATE.
-//
-//	UPDATE stock SET available = available + d ... WHERE sku = $1 AND available + d >= 0
-//
-// The row lock taken by UPDATE serialises concurrent buyers of the same sku,
-// and the WHERE clause re-checks the condition on the latest committed value.
-// So there is no read-modify-write race (no lost update) even under the
-// default READ COMMITTED isolation, and no overselling. If the condition does
-// not hold, zero rows match and ErrInsufficient is returned.
-//
-// In the same transaction it appends an audit movement and a StockChanged
-// event to the outbox.
+// ApplyDelta changes stock with one conditional UPDATE: the row lock and WHERE stop overselling
+// under READ COMMITTED. It also logs a movement and queues StockChanged in the outbox.
 func ApplyDelta(ctx context.Context, tx pgx.Tx, sku string, d Delta) (StockRow, error) {
 	r := StockRow{SKU: sku}
 	err := tx.QueryRow(ctx, `
@@ -137,7 +122,7 @@ func ApplyDelta(ctx context.Context, tx pgx.Tx, sku string, d Delta) (StockRow, 
 	return r, EnqueueStockChanged(ctx, tx, r)
 }
 
-// EnqueueStockChanged writes a StockChanged event (key = sku) to the outbox.
+// Outbox row keyed by sku, so Kafka keeps per-sku order.
 func EnqueueStockChanged(ctx context.Context, tx pgx.Tx, r StockRow) error {
 	return outbox.Enqueue(ctx, tx, events.TopicStockChanges, r.SKU, &eventsv1.StockChanged{
 		Meta: events.NewMeta(producer), Sku: r.SKU,
@@ -146,15 +131,12 @@ func EnqueueStockChanged(ctx context.Context, tx pgx.Tx, r StockRow) error {
 	})
 }
 
-// EnqueueInventoryEvent writes an event about an order (key = order_id).
+// Outbox row keyed by order id, so one order's events stay in order.
 func EnqueueInventoryEvent(ctx context.Context, tx pgx.Tx, ev *eventsv1.InventoryEvent) error {
 	ev.Meta = events.NewMeta(producer)
 	return outbox.Enqueue(ctx, tx, events.TopicInventoryEvents, ev.OrderId, ev)
 }
 
-// ---------------------------------------------------------------- products
-
-// Product is the product master record plus its stock.
 type Product struct {
 	SKU        string            `json:"sku"`
 	Name       string            `json:"name"`
@@ -166,7 +148,7 @@ type Product struct {
 	Shard      int               `json:"shard"`
 }
 
-// UpsertProduct inserts or updates a product and enqueues ProductUpserted.
+// Upsert also queues ProductUpserted in the outbox.
 func UpsertProduct(ctx context.Context, tx pgx.Tx, p *Product, warehouse string) error {
 	err := tx.QueryRow(ctx, `
 		INSERT INTO products (sku, name, category, price_kzt, attributes)
@@ -200,7 +182,6 @@ func scanProduct(row pgx.Row) (*Product, error) {
 	return p, err
 }
 
-// GetProducts loads the given skus from one shard.
 func GetProducts(ctx context.Context, q Querier, skus []string) ([]*Product, error) {
 	rows, err := q.Query(ctx, `SELECT `+productCols+`
 		FROM products p JOIN stock s USING (sku) WHERE p.sku = ANY($1)`, skus)
@@ -210,7 +191,7 @@ func GetProducts(ctx context.Context, q Querier, skus []string) ([]*Product, err
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Product, error) { return scanProduct(r) })
 }
 
-// SearchProducts filters by category and/or JSONB attributes (uses the GIN index).
+// Attribute filters use the GIN index (@>).
 func SearchProducts(ctx context.Context, q Querier, category string, attrs map[string]string, limit int) ([]*Product, error) {
 	rows, err := q.Query(ctx, `SELECT `+productCols+`
 		FROM products p JOIN stock s USING (sku)
@@ -222,7 +203,6 @@ func SearchProducts(ctx context.Context, q Querier, category string, attrs map[s
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Product, error) { return scanProduct(r) })
 }
 
-// Querier is satisfied by *pgxpool.Pool and pgx.Tx.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

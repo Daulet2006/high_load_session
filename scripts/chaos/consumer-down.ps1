@@ -1,7 +1,6 @@
 #Requires -Version 5.1
-# Asynchronous, durable messaging: a consumer is down, events pile up in Kafka
-# (consumer lag), nothing is lost, and the consumer catches up from its last
-# committed offset when it returns.
+# Consumer down: events queue in Kafka and nothing is lost.
+# Run: scripts\run.cmd chaos\consumer-down
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

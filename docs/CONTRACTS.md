@@ -2,7 +2,7 @@
 
 **English** | [Русский](CONTRACTS.ru.md) | [Қазақша](CONTRACTS.kk.md)
 
-Sources: events in [`events.proto`](../proto/omnistock/events/v1/events.proto), gRPC in [`inventory.proto`](../proto/omnistock/inventory/v1/inventory.proto), REST in [`openapi.json`](../services/console/web/static/openapi.json) (also browsable in the console, tab API).
+Sources: events in [`events.proto`](../contracts/proto/omnistock/events/v1/events.proto), gRPC in [`inventory.proto`](../contracts/proto/omnistock/inventory/v1/inventory.proto), REST in [`openapi.json`](../services/console/web/static/openapi.json) (also browsable in the console, tab API).
 
 ## Contents
 
@@ -72,7 +72,7 @@ Code: `services/order-service/internal/saga/saga.go`, tests next to it.
 | Field tags are never reused or renumbered, field types never change | old data stays readable |
 | A new field gets a new tag, for example `StockChanged.warehouse = 7` | old consumers skip it (forward), new ones see a default in old messages (backward) |
 | A new event type is a new `oneof` variant | old consumers get an empty payload and skip it |
-| `make proto-breaking` runs `buf breaking --against proto/baseline.binpb` | an incompatible change fails before it is committed |
+| `make proto-breaking` runs `cd contracts && buf breaking --against proto/baseline.binpb` | an incompatible change fails before it is committed |
 
 ## REST API
 

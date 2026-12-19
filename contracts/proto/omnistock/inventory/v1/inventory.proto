@@ -1,0 +1,24 @@
+// gRPC API of inventory-service: order-service prices orders and fails fast on missing stock.
+syntax = "proto3";
+
+package omnistock.inventory.v1;
+
+service InventoryService {
+  rpc GetProducts(GetProductsRequest) returns (GetProductsResponse);
+}
+
+message GetProductsRequest {
+  repeated string skus = 1;
+}
+
+message GetProductsResponse {
+  repeated ProductAvailability products = 1;
+}
+
+message ProductAvailability {
+  string sku = 1;
+  string name = 2;
+  int64 price_kzt = 3;
+  int32 available = 4;
+  int32 shard = 5;
+}

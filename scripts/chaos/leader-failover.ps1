@@ -1,8 +1,6 @@
 #Requires -Version 5.1
-# Consensus + leader election (etcd/Raft) + fencing tokens.
-#  Part A: the leader crashes -> its lease expires (5s) -> the other instance takes over.
-#  Part B: the leader FREEZES (GC pause / VM stall) -> loses leadership without knowing it ->
-#          wakes up and writes with its old token -> the database rejects it (fencing).
+# Leader crash and frozen leader: etcd election and fencing tokens.
+# Run: scripts\run.cmd chaos\leader-failover
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

@@ -1,0 +1,6 @@
+/inventory-service
+*.exe
+*.test
+.env
+.idea/
+.vscode/

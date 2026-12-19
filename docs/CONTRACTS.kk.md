@@ -2,7 +2,7 @@
 
 [English](CONTRACTS.md) | [Русский](CONTRACTS.ru.md) | **Қазақша**
 
-Дереккөздер: оқиғалар [`events.proto`](../proto/omnistock/events/v1/events.proto) ішінде, gRPC [`inventory.proto`](../proto/omnistock/inventory/v1/inventory.proto) ішінде, REST [`openapi.json`](../services/console/web/static/openapi.json) ішінде (оны консольдің API бетінде де қарауға болады).
+Дереккөздер: оқиғалар [`events.proto`](../contracts/proto/omnistock/events/v1/events.proto) ішінде, gRPC [`inventory.proto`](../contracts/proto/omnistock/inventory/v1/inventory.proto) ішінде, REST [`openapi.json`](../services/console/web/static/openapi.json) ішінде (оны консольдің API бетінде де қарауға болады).
 
 ## Мазмұны
 
@@ -72,7 +72,7 @@
 | Өріс тегтері қайта қолданылмайды және нөмірі өзгертілмейді, өріс түрі өзгермейді | ескі деректер оқылатын күйде қалады |
 | Жаңа өріс жаңа тег алады, мысалы `StockChanged.warehouse = 7` | ескі consumers оны өткізіп жібереді (forward), жаңалары ескі хабарламаларда әдепкі мәнді көреді (backward) |
 | Жаңа оқиға түрі `oneof` ішіндегі жаңа нұсқа | ескі consumers бос payload алып, оны өткізіп жібереді |
-| `make proto-breaking` `buf breaking --against proto/baseline.binpb` іске қосады | үйлесімсіз өзгеріс коммитке дейін құлайды |
+| `make proto-breaking` `cd contracts && buf breaking --against proto/baseline.binpb` іске қосады | үйлесімсіз өзгеріс коммитке дейін құлайды |
 
 ## REST API
 

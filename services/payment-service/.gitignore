@@ -1,0 +1,6 @@
+/payment-service
+*.exe
+*.test
+.env
+.idea/
+.vscode/

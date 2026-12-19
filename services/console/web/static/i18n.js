@@ -1,8 +1,6 @@
 'use strict';
 
-// Interface texts. English is the default (used at the defense),
-// Russian and Kazakh are there to understand what is going on.
-// Technical names (Kafka, PENDING, OrderCreated, gRPC) stay as they are in every language.
+// UI texts: English default; Russian and Kazakh for understanding. Technical names stay as is.
 const I18N = {
   en: {
     'theme.light': 'Light', 'theme.dark': 'Dark',
@@ -355,7 +353,6 @@ function fmtNum(n) {
   return typeof n === 'number' ? n.toLocaleString(LOCALES[LANG]) : n;
 }
 
-// applyStatic fills elements marked with data-i18n / data-i18n-placeholder.
 function applyStatic() {
   document.documentElement.lang = LANG;
   for (const n of document.querySelectorAll('[data-i18n]')) n.textContent = t(n.dataset.i18n);

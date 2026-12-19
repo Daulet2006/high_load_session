@@ -1,10 +1,6 @@
 name: omnistock
 
-# ----------------------------------------------------------------- anchors
-# Health checks run every 2 s only while a container starts (start_period),
-# then every 30 s. Checks start a process inside the container, and 25
-# containers checked every few seconds kept the laptop CPU busy for nothing.
-# The demo and chaos scripts probe /healthz themselves and do not wait for these.
+# Shared settings (YAML anchors). Health checks run rarely to save CPU.
 x-pg-health: &pg-health
   test: ["CMD-SHELL", "pg_isready -U app"]
   interval: 30s
@@ -24,7 +20,7 @@ x-kafka-env: &kafka-env
   KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
   KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
   KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-  KAFKA_DEFAULT_REPLICATION_FACTOR: 3                # every partition on 3 brokers
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2                       # acks=all needs 2 of 3 in sync
   KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
   KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
@@ -34,8 +30,7 @@ x-kafka-env: &kafka-env
   KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
   KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
   KAFKA_LOG_CLEANER_BACKOFF_MS: 5000
-  # Light JVM for a laptop: small heap, serial GC, quick JIT only, fewer threads.
-  # These variables also apply to the CLI tools started by the health check.
+  # Small JVM for a laptop (also used by the health check).
   KAFKA_HEAP_OPTS: "-Xmx384m -Xms64m"
   KAFKA_JVM_PERFORMANCE_OPTS: "-server -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -Djava.awt.headless=true"
   KAFKA_NUM_NETWORK_THREADS: 2
@@ -44,7 +39,7 @@ x-kafka-env: &kafka-env
 
 x-kafka-health: &kafka-health
   test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
-  interval: 60s          # this check starts a JVM, so it runs rarely after startup
+  interval: 60s          # starts a JVM, so run it rarely
   timeout: 20s
   retries: 3
   start_period: 120s
@@ -61,7 +56,7 @@ x-service-health: &service-health
 x-kafka-brokers: &kafka-brokers kafka-1:9092,kafka-2:9092,kafka-3:9092
 
 services:
-  # ============================================================ Kafka (3 brokers, KRaft)
+  # Kafka: 3 brokers (KRaft)
   kafka-1:
     image: apache/kafka:3.8.0
     container_name: kafka-1
@@ -109,8 +104,7 @@ services:
       - ./deploy/kafka/create-topics.sh:/create-topics.sh:ro
     entrypoint: ["/bin/bash", "/create-topics.sh"]
 
-  # Optional: the web console (:8090) shows the same live data with less CPU.
-  # Start it when needed: docker compose --profile tools up -d kafka-ui
+  # Optional Kafka UI: docker compose --profile tools up -d kafka-ui
   kafka-ui:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: kafka-ui
@@ -123,7 +117,7 @@ services:
     depends_on:
       kafka-init: { condition: service_completed_successfully }
 
-  # ============================================================ etcd (3 nodes, Raft)
+  # etcd: 3 nodes (Raft)
   etcd-1: &etcd
     image: quay.io/coreos/etcd:v3.5.21
     container_name: etcd-1
@@ -179,7 +173,7 @@ services:
       - --initial-cluster-state=new
       - --initial-cluster-token=omnistock
 
-  # ============================================================ PostgreSQL
+  # PostgreSQL
   # order-service: primary + streaming replica
   order-db-primary:
     image: postgres:16-alpine
@@ -229,18 +223,18 @@ services:
     command: postgres -c max_connections=200
     healthcheck: *pg-health
 
-  # ============================================================ MongoDB replica set
+  # MongoDB: 3-node replica set
   mongo-1: &mongo
     image: mongo:7
     container_name: mongo-1
-    # small cache; no per-second diagnostic data collection (FTDC)
+    # Small cache, no diagnostic data collection (FTDC)
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25",
               "--setParameter", "diagnosticDataCollectionEnabled=false"]
     cpus: 0.75
     ports: ["27021:27017"]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
-      interval: 30s       # mongosh is a Node.js program, so run it rarely after startup
+      interval: 30s       # mongosh is heavy, so run it rarely
       timeout: 10s
       retries: 3
       start_period: 60s
@@ -267,20 +261,17 @@ services:
       - ./deploy/mongo/init-replica.js:/init-replica.js:ro
     entrypoint: ["mongosh", "--quiet", "--host", "mongo-1", "/init-replica.js"]
 
-  # ============================================================ OmniStock services
+  # OmniStock services (settings: services/<name>/.env.example)
   inventory-1: &inventory
-    build: { context: ., args: { SERVICE: inventory-service } }
+    build: ./services/inventory-service
     image: omnistock/inventory-service
     container_name: inventory-1
     ports: ["8082:8080", "9191:9090"]
     restart: on-failure
-    environment:
-      INSTANCE_ID: inventory-1
-      SHARD_URLS: postgres://app:app@inventory-shard-0:5432/inventory,postgres://app:app@inventory-shard-1:5432/inventory
-      KAFKA_BROKERS: *kafka-brokers
-      ETCD_ENDPOINTS: etcd-1:2379,etcd-2:2379,etcd-3:2379
-      HOLD_TTL: 30s
-      LEADER_TTL: "5"
+    env_file:
+      - services/inventory-service/.env.example
+      - { path: services/inventory-service/.env, required: false }
+    environment: { INSTANCE_ID: inventory-1 }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       inventory-shard-0: { condition: service_healthy }
@@ -294,25 +285,17 @@ services:
     <<: *inventory
     container_name: inventory-2
     ports: ["8083:8080", "9192:9090"]
-    environment:
-      INSTANCE_ID: inventory-2
-      SHARD_URLS: postgres://app:app@inventory-shard-0:5432/inventory,postgres://app:app@inventory-shard-1:5432/inventory
-      KAFKA_BROKERS: *kafka-brokers
-      ETCD_ENDPOINTS: etcd-1:2379,etcd-2:2379,etcd-3:2379
-      HOLD_TTL: 30s
-      LEADER_TTL: "5"
+    environment: { INSTANCE_ID: inventory-2 }
 
   order-service:
-    build: { context: ., args: { SERVICE: order-service } }
+    build: ./services/order-service
     image: omnistock/order-service
     container_name: order-service
     ports: ["8081:8080"]
     restart: on-failure
-    environment:
-      PRIMARY_URL: postgres://app:app@order-db-primary:5432/orders
-      REPLICA_URL: postgres://app:app@order-db-replica:5432/orders
-      KAFKA_BROKERS: *kafka-brokers
-      INVENTORY_GRPC: inventory-1:9090,inventory-2:9090
+    env_file:
+      - services/order-service/.env.example
+      - { path: services/order-service/.env, required: false }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       order-db-primary: { condition: service_healthy }
@@ -321,80 +304,66 @@ services:
     healthcheck: *service-health
 
   payment-service:
-    build: { context: ., args: { SERVICE: payment-service } }
+    build: ./services/payment-service
     image: omnistock/payment-service
     container_name: payment-service
     ports: ["8084:8080"]
     restart: on-failure
-    environment:
-      DATABASE_URL: postgres://app:app@payment-db:5432/payments
-      KAFKA_BROKERS: *kafka-brokers
-      INITIAL_BALANCE: "5000000"
-      FAIL_RATE: "0"
-      DELAY_MS: "0"
+    env_file:
+      - services/payment-service/.env.example
+      - { path: services/payment-service/.env, required: false }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       payment-db: { condition: service_healthy }
     healthcheck: *service-health
 
   catalog-service:
-    build: { context: ., args: { SERVICE: catalog-service } }
+    build: ./services/catalog-service
     image: omnistock/catalog-service
     container_name: catalog-service
     ports: ["8085:8080"]
     restart: on-failure
-    environment:
-      MONGO_URI: mongodb://mongo-1:27017,mongo-2:27017,mongo-3:27017/?replicaSet=rs0
-      MONGO_DB: catalog
-      READ_PREFERENCE: secondaryPreferred
-      KAFKA_BROKERS: *kafka-brokers
+    env_file:
+      - services/catalog-service/.env.example
+      - { path: services/catalog-service/.env, required: false }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       mongo-init: { condition: service_completed_successfully }
     healthcheck: *service-health
 
   channel-sync-service:
-    build: { context: ., args: { SERVICE: channel-sync-service } }
+    build: ./services/channel-sync-service
     image: omnistock/channel-sync-service
     container_name: channel-sync-service
     ports: ["8086:8080"]
     restart: on-failure
-    environment:
-      KAFKA_BROKERS: *kafka-brokers
-      MARKETPLACE_URL: http://marketplace-mock:8080
-      ORDER_SERVICE_URL: http://order-service:8080
-      CHANNELS: kaspi,site
+    env_file:
+      - services/channel-sync-service/.env.example
+      - { path: services/channel-sync-service/.env, required: false }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       marketplace-mock: { condition: service_healthy }
     healthcheck: *service-health
 
   marketplace-mock:
-    build: { context: ., args: { SERVICE: marketplace-mock } }
+    build: ./services/marketplace-mock
     image: omnistock/marketplace-mock
     container_name: marketplace-mock
     ports: ["8087:8080"]
-    environment:
-      WEBHOOK_URL: http://channel-sync-service:8080/webhooks/kaspi/orders
+    env_file:
+      - services/marketplace-mock/.env.example
+      - { path: services/marketplace-mock/.env, required: false }
     healthcheck: *service-health
 
-  # ============================================================ web console
-  # http://localhost:8090 : live Kafka flow, API reference (OpenAPI), cluster state.
+  # Web console: http://localhost:8090
   console:
-    build: { context: ., args: { SERVICE: console } }
+    build: ./services/console
     image: omnistock/console
     container_name: console
     ports: ["8090:8080"]
-    environment:
-      HTTP_ADDR: ":8080"
-      KAFKA_BROKERS: *kafka-brokers
-      ORDER_URL: http://order-service:8080
-      INVENTORY_1_URL: http://inventory-1:8080
-      INVENTORY_2_URL: http://inventory-2:8080
-      PAYMENT_URL: http://payment-service:8080
-      CATALOG_URL: http://catalog-service:8080
-      CHANNEL_SYNC_URL: http://channel-sync-service:8080
-      MARKETPLACE_URL: http://marketplace-mock:8080
+    env_file:
+      - services/console/.env.example
+      - { path: services/console/.env, required: false }
     depends_on:
       kafka-init: { condition: service_completed_successfully }
     healthcheck: *service-health

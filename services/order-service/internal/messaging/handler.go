@@ -1,20 +1,22 @@
 // Package messaging decodes saga events from Kafka.
 package messaging
 
+// KAFKA: handles inventory.events and payment.events
+
 import (
 	"context"
 
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/events"
-	"omnistock/pkg/kafkax"
-	"omnistock/services/order-service/internal/saga"
-	"omnistock/services/order-service/internal/service"
+	"omnistock/order-service/internal/events"
+	eventsv1 "omnistock/order-service/internal/gen/omnistock/events/v1"
+	"omnistock/order-service/internal/kafkax"
+	"omnistock/order-service/internal/saga"
+	"omnistock/order-service/internal/service"
 )
 
-// Handler consumes inventory.events and payment.events.
+// Applies inventory and payment events as saga steps; nil commits the offset.
 func Handler(svc *service.Service) kafkax.Handler {
 	return func(ctx context.Context, m kafka.Message) error {
 		var in service.Incoming

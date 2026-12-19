@@ -1,5 +1,4 @@
-// Initialises the 3-node MongoDB replica set once. Members elect a primary
-// (Raft-like protocol); mongo-1 has a higher priority so it is preferred.
+// Initialises the 3-node replica set rs0 once. mongo-1 is preferred as primary.
 try {
   const s = rs.status();
   print("replica set already initialised: " + s.set);

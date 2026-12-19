@@ -1,20 +1,6 @@
-// Package saga is the order saga as a pure state machine (no I/O), so every
-// transition can be unit-tested and explained on one screen.
-//
-// A saga replaces a distributed ACID transaction (2PC) across services: each
-// step is a local transaction in one service, and a failure triggers
-// compensating steps that semantically undo the earlier ones.
-//
-//	PENDING --StockReserved--> STOCK_RESERVED --PaymentSucceeded--> CONFIRMED
-//	   |                           |    |                               |
-//	   | ReservationFailed         |    | PaymentFailed / Expired       | CommitFailed
-//	   v                           v    v                               v
-//	CANCELLED <--------------------+----+------------- CANCELLED + refund
-//
-// order-service is the orchestrator: it reacts to events and sends commands.
+// Package saga is the order state machine; no I/O, so it is easy to test.
 package saga
 
-// Order statuses.
 const (
 	Pending       = "PENDING"
 	StockReserved = "STOCK_RESERVED"
@@ -22,7 +8,6 @@ const (
 	Cancelled     = "CANCELLED"
 )
 
-// Event is what happened in another service.
 type Event int
 
 const (
@@ -52,14 +37,13 @@ const (
 
 // Decision is the result of applying an event to the current status.
 type Decision struct {
-	To      string // new status; "" = unchanged
-	Reason  string // cancel reason
-	Refund  string // new refund status: REQUESTED / REFUNDED / ""
+	To      string
+	Reason  string
+	Refund  string
 	Actions []Action
 }
 
-// Decide is the transition function. Unknown or late combinations return an
-// empty Decision: duplicates and reordered events are ignored safely.
+// Decide returns an empty Decision for duplicate or late events.
 func Decide(status string, ev Event) Decision {
 	switch {
 	case status == Pending && ev == EvStockReserved:

@@ -1,7 +1,6 @@
 #Requires -Version 5.1
-# Creates a demo catalogue (scripts/products/*.json): products in several categories, spread over both shards.
+# Seeds demo products from scripts/products/*.json. Run: scripts\run.cmd seed
 . "$PSScriptRoot/lib.ps1"
-# One JSON file per product: start.sh and start.cmd read the same files.
 $products = Get-ChildItem "$PSScriptRoot/products" -Filter *.json | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json }
 Step 'Seeding products'
 foreach ($p in $products) {

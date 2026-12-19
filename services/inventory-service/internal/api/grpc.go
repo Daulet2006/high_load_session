@@ -1,25 +1,24 @@
 package api
 
+// GRPC: prices and stock for order-service
+
 import (
 	"context"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	inventoryv1 "omnistock/gen/omnistock/inventory/v1"
-	"omnistock/services/inventory-service/internal/service"
+	inventoryv1 "omnistock/inventory-service/internal/gen/omnistock/inventory/v1"
+	"omnistock/inventory-service/internal/service"
 )
 
-// GRPC implements inventoryv1.InventoryServiceServer.
 type GRPC struct {
 	inventoryv1.UnimplementedInventoryServiceServer
 	svc *service.Service
 }
 
-// NewGRPC creates the gRPC server implementation.
 func NewGRPC(svc *service.Service) *GRPC { return &GRPC{svc: svc} }
 
-// GetProducts returns price and availability of the requested skus.
 func (g *GRPC) GetProducts(ctx context.Context, req *inventoryv1.GetProductsRequest) (*inventoryv1.GetProductsResponse, error) {
 	if len(req.Skus) == 0 || len(req.Skus) > 100 {
 		return nil, status.Error(codes.InvalidArgument, "1..100 skus required")

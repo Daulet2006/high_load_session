@@ -8,11 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"omnistock/pkg/httpx"
-	"omnistock/services/payment-service/internal/ledger"
+	"omnistock/payment-service/internal/httpx"
+	"omnistock/payment-service/internal/ledger"
 )
 
-// New builds the router.
 func New(l *ledger.Ledger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", httpx.Healthz)
@@ -56,7 +55,6 @@ func New(l *ledger.Ledger) http.Handler {
 		l.SetChaos(c)
 		httpx.JSON(w, http.StatusOK, c)
 	})
-	// POST /admin/write-skew-demo?isolation=read_committed|serializable&parallel=20&balance=1000&amount=100
 	mux.HandleFunc("POST /admin/write-skew-demo", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		res, err := l.WriteSkewDemo(r.Context(), q.Get("isolation"), num(q.Get("parallel"), 20),

@@ -1,8 +1,6 @@
 @echo off
-rem OmniStock: build, start and seed the whole stack. Windows cmd and PowerShell 5.
-rem   cmd:          start.cmd
-rem   PowerShell:   .\start.cmd
-rem Needs only Docker Desktop (curl ships with Windows 10/11). Stop and delete data: docker compose down -v
+rem Build, start and seed the whole stack. Usage: start.cmd
+rem Needs Docker Desktop only. Stop and delete data: docker compose down -v
 setlocal
 cd /d "%~dp0"
 set INV=http://localhost:8082

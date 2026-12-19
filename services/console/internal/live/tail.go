@@ -1,6 +1,7 @@
-// Package live feeds the web console: it tails every Kafka topic, decodes the
-// protobuf payloads to JSON and streams them to browsers (Server-Sent Events).
+// Package live tails Kafka topics, decodes protobuf to JSON and streams it to browsers (SSE).
 package live
+
+// KAFKA: reads all topics for the live page
 
 import (
 	"context"
@@ -17,13 +18,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/events"
-	"omnistock/pkg/kafkax"
-	"omnistock/pkg/retry"
+	"omnistock/console/internal/events"
+	eventsv1 "omnistock/console/internal/gen/omnistock/events/v1"
+	"omnistock/console/internal/kafkax"
+	"omnistock/console/internal/retry"
 )
 
-// Topics lists the topics shown in the console, with the envelope of each one.
 var Topics = map[string]func() proto.Message{
 	events.TopicOrderEvents:     func() proto.Message { return &eventsv1.OrderEvent{} },
 	events.TopicPaymentCommands: func() proto.Message { return &eventsv1.PaymentCommand{} },
@@ -34,7 +34,6 @@ var Topics = map[string]func() proto.Message{
 	events.TopicStockSyncDLQ:    func() proto.Message { return &eventsv1.DeadLetter{} },
 }
 
-// Event is one Kafka record as the browser sees it.
 type Event struct {
 	Seq       int64           `json:"seq"`
 	Time      time.Time       `json:"time"`
@@ -47,7 +46,6 @@ type Event struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// Hub keeps the last events and fans new ones out to the connected browsers.
 type Hub struct {
 	mu      sync.Mutex
 	seq     int64
@@ -56,7 +54,6 @@ type Hub struct {
 	subs    map[chan Event]struct{}
 }
 
-// NewHub creates a hub that remembers the last keep events.
 func NewHub(keep int) *Hub {
 	return &Hub{keep: keep, subs: map[chan Event]struct{}{}}
 }
@@ -78,7 +75,6 @@ func (h *Hub) publish(e Event) {
 	}
 }
 
-// ServeSSE streams events: first the recent history, then live ones.
 func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
@@ -129,8 +125,7 @@ func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Tail reads every partition of every topic from the end (no consumer group:
-// the console only watches, it must not take partitions from real consumers).
+// Tail reads all partitions from the end with no consumer group, so it never steals partitions.
 func Tail(ctx context.Context, brokers []string, hub *Hub) {
 	var parts []kafka.Partition
 	for ctx.Err() == nil {
@@ -217,14 +212,12 @@ func readPartitions(ctx context.Context, brokers []string) ([]kafka.Partition, e
 	return nil, lastErr
 }
 
-// BrokerState is one broker as seen by the console.
 type BrokerState struct {
 	Addr string `json:"addr"`
 	ID   int    `json:"id"`
 	Up   bool   `json:"up"`
 }
 
-// PartitionState shows who leads a partition and which replicas are in sync.
 type PartitionState struct {
 	ID       int   `json:"id"`
 	Leader   int   `json:"leader"`
@@ -232,8 +225,7 @@ type PartitionState struct {
 	ISR      []int `json:"isr"`
 }
 
-// KafkaStatus reports broker liveness and partition leaders / ISR, so the
-// console can show what happens when a broker is stopped.
+// KafkaStatus reports broker liveness, partition leaders and ISR.
 func KafkaStatus(brokers []string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)

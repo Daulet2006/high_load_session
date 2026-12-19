@@ -1,0 +1,78 @@
+// Package pgxx holds PostgreSQL helpers: connect, transactions, retries.
+package pgxx
+
+// DB: PostgreSQL connection and transactions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"omnistock/payment-service/internal/retry"
+)
+
+// Connect waits up to 60 s for the database.
+func Connect(ctx context.Context, url string, maxConns int32) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, err
+	}
+	if maxConns > 0 {
+		cfg.MaxConns = maxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < 60; i++ {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err = pool.Ping(pctx)
+		cancel()
+		if err == nil {
+			return pool, nil
+		}
+		slog.Warn("database not ready, retrying", "host", cfg.ConnConfig.Host, "err", err)
+		if !retry.Sleep(ctx, time.Second) {
+			break
+		}
+	}
+	pool.Close()
+	return nil, fmt.Errorf("connect %s: %w", cfg.ConnConfig.Host, err)
+}
+
+// InTx commits if fn returns nil, otherwise rolls back.
+func InTx(ctx context.Context, pool *pgxpool.Pool, iso pgx.TxIsoLevel, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: iso}, fn)
+}
+
+// IsSerializationFailure: conflict or deadlock, safe to run the transaction again.
+func IsSerializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
+}
+
+func IsUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// Serializable retries the transaction on conflicts and returns the attempt count.
+func Serializable(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) (int, error) {
+	p := retry.Policy{Attempts: 20, Base: 5 * time.Millisecond, Max: 200 * time.Millisecond}
+	attempts := 0
+	err := retry.Do(ctx, p, func(n int) error {
+		attempts = n
+		err := InTx(ctx, pool, pgx.Serializable, fn)
+		if err != nil && !IsSerializationFailure(err) {
+			return retry.Permanent(err)
+		}
+		return err
+	})
+	return attempts, err
+}

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
-# Replication lag and read-your-writes. The replica is told to apply WAL 5 seconds
-# late (recovery_min_apply_delay), which makes the normally ~1ms lag visible.
+# Replica lag: read-your-writes with a delayed PostgreSQL replica.
+# Run: scripts\run.cmd chaos\replica-lag
 param([switch]$NoPause, [string]$Delay = '5s')
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

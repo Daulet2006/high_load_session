@@ -1,6 +1,6 @@
 # OmniStock
 
-**English** | [Русский](README.ru.md) | [Қазақша](README.kk.md)
+**English** | [Русский](docs/README.ru.md) | [Қазақша](docs/README.kk.md)
 
 Orders and stock for a shop that sells the same goods on Kaspi, on its own website and at an offline till (POS) at the same time.
 
@@ -30,10 +30,10 @@ You need only Docker Desktop (at least 6 GB RAM for Docker) and the shell that c
 |  | Windows: cmd / PowerShell 5 | macOS (zsh) / Linux (bash) |
 |---|---|---|
 | Build, start, seed 14 products, open the console | `start.cmd` | `./start.sh` |
-| Step by step demo (`-NoPause`, `-From 5`) | `run.cmd demo` | `./run.sh demo` |
-| Failure scenario (list: `run.cmd` without arguments) | `run.cmd chaos\leader-failover` | `./run.sh chaos/leader-failover` |
+| Step by step demo (`-NoPause`, `-From 5`) | `scripts\run.cmd demo` | `./scripts/run.sh demo` |
+| Failure scenario (list: `scripts\run.cmd` without arguments) | `scripts\run.cmd chaos\leader-failover` | `./scripts/run.sh chaos/leader-failover` |
 
-In PowerShell write `.\start.cmd`. The first build takes 3-5 min (24 containers). The console is at **http://localhost:8090**. `run.sh` runs the same PowerShell scripts in a small container, so nothing else has to be installed.
+In PowerShell write `.\start.cmd`. The first build takes 3-5 min (24 containers). The console is at **http://localhost:8090**. `scripts/run.sh` runs the same PowerShell scripts in a small container, so nothing else has to be installed.
 
 | Command | What it does |
 |---|---|
@@ -57,7 +57,7 @@ Direct links: `http://localhost:8090/#api`, `#cluster`.
 
 ## Failure scenarios
 
-Each script is self-contained and takes about a minute. Run it with `run.cmd chaos\<name>` (Windows) or `./run.sh chaos/<name>` (macOS, Linux).
+Each script is self-contained and takes about a minute. Run it with `scripts\run.cmd chaos\<name>` (Windows) or `./scripts/run.sh chaos/<name>` (macOS, Linux).
 
 | Script | What it shows |
 |---|---|
@@ -95,20 +95,20 @@ make flash              # 1000 buyers, 50 items, through the whole saga
 | etcd ×3 | consensus: leader election, fencing | Raft log | 2379 |
 | Kafka UI (optional, `--profile tools`) | topics, partitions, consumer lag | none | 8080 |
 
-All services are written in **Go**: one module `omnistock`, shared code in `pkg/`.
+Each service is a standalone Go module with its own `go.mod`, `Dockerfile`, `.dockerignore` and `.gitignore`. No code is shared between services; each keeps its own copy in `internal/`. Contracts live in `contracts/`, and `make proto` writes the generated code into each service. Settings are in `services/<name>/.env.example`; to change them, put the same keys into `.env` next to it.
 
 ## Course topics in the code
 
 | Topic (points) | How it is done | Where to look |
 |---|---|---|
-| **Architecture** (10) | database per service; sync REST and gRPC, async Kafka; reliability, scalability, maintainability | `docker-compose.yml`, `services/*/cmd/*/main.go` |
+| **Architecture** (10) | database per service; sync REST and gRPC, async Kafka; reliability, scalability, maintainability | `docker-compose.yml`, `services/*/main.go` |
 | **Data models, query, storage** (15) | relational model with JSONB attributes; documents in MongoDB; B-tree, GIN, partial, text and wildcard indexes; keyset pagination, `GROUP BY ROLLUP`, `$facet`; `EXPLAIN ANALYZE` over the API | `services/*/internal/**/schema.sql`, `services/catalog-service/internal/catalog/catalog.go` |
-| **Encoding** (5) | Protobuf for events and gRPC, JSON on REST; envelope with `oneof`; schema evolution; `buf breaking` | `proto/`, `tools/encbench`, `pkg/events/compat_test.go` |
+| **Encoding** (5) | Protobuf for events and gRPC, JSON on REST; envelope with `oneof`; schema evolution; `buf breaking` | `contracts/proto/`, `contracts/encbench`, `contracts/encbench/compat_test.go` |
 | **Replication and partitioning** (10) | PG streaming replication (async and sync), MongoDB replica set, Kafka RF 3; hash sharding with 16 buckets; monthly RANGE partitions; Kafka partitions by key | `deploy/postgres/*`, `services/inventory-service/internal/shard/router.go` |
 | **Transactions and consistency** (15) | ACID with outbox; atomic conditional UPDATE; `FOR UPDATE`; SERIALIZABLE against write skew; saga instead of 2PC; Idempotency-Key, inbox; read-your-writes by LSN | `services/inventory-service/internal/store/store.go`, `services/payment-service/internal/ledger/ledger.go`, `services/order-service/internal/saga/saga.go` |
-| **Distributed systems** (10) | timeouts, retry with backoff and jitter, circuit breaker, dead letters, graceful shutdown, health checks, zombie leader and fencing, versions instead of clocks | `pkg/retry`, `pkg/breaker`, `services/channel-sync-service`, `scripts/chaos/*` |
-| **Consistency and consensus** | etcd (Raft) leader election with fencing; Kafka KRaft; MongoDB elections; strong stock vs eventual catalog | `pkg/election/election.go`, `runExpirer` in `services/inventory-service/cmd/inventory-service/main.go` |
-| **Event-driven architecture** (15) | orchestrated saga on 4 topics, at-least-once with idempotent consumers, order by key, compacted topics, dead letters, consumer groups | `pkg/kafkax`, `pkg/outbox`, `pkg/inbox`, `services/*/internal/messaging` |
+| **Distributed systems** (10) | timeouts, retry with backoff and jitter, circuit breaker, dead letters, graceful shutdown, health checks, zombie leader and fencing, versions instead of clocks | `services/channel-sync-service/internal/retry`, `services/channel-sync-service/internal/breaker`, `services/channel-sync-service`, `scripts/chaos/*` |
+| **Consistency and consensus** | etcd (Raft) leader election with fencing; Kafka KRaft; MongoDB elections; strong stock vs eventual catalog | `services/inventory-service/internal/election/election.go`, `runExpirer` in `services/inventory-service/main.go` |
+| **Event-driven architecture** (15) | orchestrated saga on 4 topics, at-least-once with idempotent consumers, order by key, compacted topics, dead letters, consumer groups | `services/order-service/internal/kafkax`, `services/order-service/internal/outbox`, `services/order-service/internal/inbox`, `services/*/internal/messaging` |
 
 ## Measured results
 
@@ -128,10 +128,9 @@ Local run on Docker Desktop.
 ## Repository layout
 
 ```
-proto/                  .proto contracts and the baseline for buf breaking
-gen/                    generated Go code
-pkg/                    shared code: kafkax, outbox, inbox, election, retry, breaker, pgxx, httpx
-services/
+contracts/              .proto files, buf config, baseline for buf breaking
+  encbench/             JSON vs Protobuf, schema evolution
+services/               each service is a standalone project
   order-service/        internal/{saga,service,store,api,messaging,invclient}
   inventory-service/    internal/{shard,store,service,api,messaging}
   payment-service/      internal/{ledger,api}
@@ -140,13 +139,12 @@ services/
   marketplace-mock/
   console/              internal/live (Kafka tail, SSE), web/static (HTML, JS, i18n, openapi.json)
 deploy/                 postgres replication, mongo rs.initiate, kafka topics
-loadtest/               k6: pos-race.js, flash-sale.js
-scripts/                demo.ps1, seed.ps1, chaos/*.ps1
-tools/encbench/         JSON vs Protobuf, schema evolution
+scripts/                run.cmd, run.sh, demo.ps1, seed.ps1, chaos/*.ps1, products/
+  loadtest/             k6: pos-race.js, flash-sale.js
 docs/                   architecture, contracts, defense notes
 ```
 
-Database schemas: `schema.sql` in order, inventory and payment services; shared tables in `pkg/outbox/outbox.go` and `pkg/inbox/inbox.go`; MongoDB indexes in `ensureIndexes` of `services/catalog-service/internal/catalog/catalog.go`.
+Database schemas: `schema.sql` in order, inventory and payment services; shared tables in `services/order-service/internal/outbox/outbox.go` and `services/order-service/internal/inbox/inbox.go`; MongoDB indexes in `ensureIndexes` of `services/catalog-service/internal/catalog/catalog.go`.
 
 ## Design decisions
 
@@ -165,6 +163,7 @@ Database schemas: `schema.sql` in order, inventory and payment services; shared 
 
 | Document | English | Русский | Қазақша |
 |---|---|---|---|
+| How it works, every endpoint | | [HOW_IT_WORKS.ru.md](docs/HOW_IT_WORKS.ru.md) | |
 | Event and API contracts | [CONTRACTS.md](docs/CONTRACTS.md) | [CONTRACTS.ru.md](docs/CONTRACTS.ru.md) | [CONTRACTS.kk.md](docs/CONTRACTS.kk.md) |
 | Defense notes | [DEFENSE.md](docs/DEFENSE.md) | [DEFENSE.ru.md](docs/DEFENSE.ru.md) | [DEFENSE.kk.md](docs/DEFENSE.kk.md) |
 | Architecture diagram | [architecture.svg](docs/architecture.svg) | | |

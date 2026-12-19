@@ -1,0 +1,6 @@
+/console
+*.exe
+*.test
+.env
+.idea/
+.vscode/

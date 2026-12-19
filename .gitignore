@@ -1,6 +1,3 @@
-/bin/
-*.exe
-*.test
-/loadtest/results/
+/scripts/loadtest/results/
 .idea/
 .vscode/

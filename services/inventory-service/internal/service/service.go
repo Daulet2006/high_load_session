@@ -1,7 +1,7 @@
-// Package service holds the use cases of inventory-service. It decides the
-// transaction boundaries: one local ACID transaction per shard, and
-// compensation across shards (there is no cross-shard transaction).
+// Package service holds the use cases: one local transaction per shard, compensation across shards.
 package service
+
+// DB: transactions for reserve, commit, release
 
 import (
 	"context"
@@ -13,13 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/pgxx"
-	"omnistock/services/inventory-service/internal/shard"
-	"omnistock/services/inventory-service/internal/store"
+	eventsv1 "omnistock/inventory-service/internal/gen/omnistock/events/v1"
+	"omnistock/inventory-service/internal/pgxx"
+	"omnistock/inventory-service/internal/shard"
+	"omnistock/inventory-service/internal/store"
 )
 
-// Service is the inventory application layer.
 type Service struct {
 	shards    []*store.Shard
 	router    *shard.Router
@@ -28,25 +27,22 @@ type Service struct {
 	instance  string
 }
 
-// New creates the service.
 func New(shards []*store.Shard, holdTTL time.Duration, warehouse, instance string) *Service {
 	return &Service{shards: shards, router: shard.NewRouter(len(shards)),
 		holdTTL: holdTTL, warehouse: warehouse, instance: instance}
 }
 
-// Router exposes the shard router.
 func (s *Service) Router() *shard.Router { return s.router }
 
-// Shards exposes the shards.
 func (s *Service) Shards() []*store.Shard { return s.shards }
 
 func (s *Service) shardOf(sku string) *store.Shard { return s.shards[s.router.ShardOf(sku)] }
 
+// ReadCommitted: row locks and conditional UPDATEs keep stock correct.
 func (s *Service) tx(ctx context.Context, sh *store.Shard, fn func(pgx.Tx) error) error {
 	return pgxx.InTx(ctx, sh.Pool, pgx.ReadCommitted, fn)
 }
 
-// Item is one order line.
 type Item struct {
 	SKU string
 	Qty int32
@@ -54,9 +50,6 @@ type Item struct {
 
 func skuOf(i Item) string { return i.SKU }
 
-// ------------------------------------------------------------------ products
-
-// CreateProduct stores a product and its initial stock on the owning shard.
 func (s *Service) CreateProduct(ctx context.Context, p *store.Product, initial int32) error {
 	sh := s.shardOf(p.SKU)
 	p.Shard = sh.ID
@@ -78,7 +71,6 @@ func (s *Service) CreateProduct(ctx context.Context, p *store.Product, initial i
 	})
 }
 
-// Restock adds received goods.
 func (s *Service) Restock(ctx context.Context, sku string, qty int32) (store.StockRow, error) {
 	var row store.StockRow
 	err := s.tx(ctx, s.shardOf(sku), func(tx pgx.Tx) error {
@@ -92,7 +84,6 @@ func (s *Service) Restock(ctx context.Context, sku string, qty int32) (store.Sto
 	return row, err
 }
 
-// GetProducts loads skus from their shards (one query per shard involved).
 func (s *Service) GetProducts(ctx context.Context, skus []string) ([]*store.Product, error) {
 	var out []*store.Product
 	for _, g := range shard.Group(s.router, skus, func(x string) string { return x }) {
@@ -108,8 +99,7 @@ func (s *Service) GetProducts(ctx context.Context, skus []string) ([]*store.Prod
 	return out, nil
 }
 
-// SearchProducts is a scatter/gather query: category is not the shard key, so
-// every shard is asked and the results are merged.
+// Scatter/gather: category is not the shard key, so every shard is asked.
 func (s *Service) SearchProducts(ctx context.Context, category string, attrs map[string]string, limit int) ([]*store.Product, error) {
 	var out []*store.Product
 	for _, sh := range s.shards {
@@ -128,8 +118,6 @@ func (s *Service) SearchProducts(ctx context.Context, category string, attrs map
 	return out, nil
 }
 
-// --------------------------------------------------------------- reservation
-
 type shardOutcome int
 
 const (
@@ -138,23 +126,12 @@ const (
 	outcomeInsufficient
 )
 
-// errInsufficient carries the sku that could not be reserved.
 type errInsufficient struct{ sku string }
 
 func (e errInsufficient) Error() string { return "insufficient stock for " + e.sku }
 
-// Reserve handles OrderCreated: it holds stock for every line of the order.
-//
-// The lines may live on different shards, and there is no transaction that
-// spans shards. So the work is split into one local transaction per shard,
-// executed in ascending shard order. If a later shard fails, the holds made on
-// earlier shards are released again (compensation), like a mini saga.
-//
-// Idempotency without an inbox (an event touches several databases): the
-// reservation rows themselves record what was done. A re-delivered event finds
-// ACTIVE rows and skips them, or finds a final failure and repeats it.
-// Exactly one outcome event (StockReserved / StockReservationFailed) is
-// written to the outbox, atomically with the last change.
+// Reserve holds stock in one local transaction per shard, in shard order;
+// on failure earlier shards are released. A re-delivery finds its reservation rows and skips them.
 func (s *Service) Reserve(ctx context.Context, orderID string, items []Item) error {
 	groups := shard.Group(s.router, items, skuOf)
 	expiresAt := time.Now().Add(s.holdTTL)
@@ -226,8 +203,7 @@ func (s *Service) reserveOnShard(ctx context.Context, sh *store.Shard, orderID s
 	return outcome, failedSKU, err
 }
 
-// recordFailure writes a REJECTED marker (so a re-delivery repeats the same
-// decision even if stock was added meanwhile) and the failure event, atomically.
+// REJECTED marker makes a re-delivered event repeat the same failure.
 func (s *Service) recordFailure(ctx context.Context, sh *store.Shard, orderID, sku string, items []Item) error {
 	var qty int32 = 1
 	for _, it := range items {
@@ -247,9 +223,7 @@ func (s *Service) recordFailure(ctx context.Context, sh *store.Shard, orderID, s
 	})
 }
 
-// Release handles OrderCancelled (saga compensation): held or sold stock goes
-// back to available. Rows in any other state are left alone, so a duplicate
-// event changes nothing.
+// Release returns held or sold stock; rows in other states are skipped.
 func (s *Service) Release(ctx context.Context, orderID string, items []Item) error {
 	return s.release(ctx, orderID, shard.Group(s.router, items, skuOf), store.StatusReleased, "RELEASE")
 }
@@ -288,11 +262,7 @@ func (s *Service) release(ctx context.Context, orderID string, groups []shard.Gr
 	return nil
 }
 
-// Commit handles OrderConfirmed: held stock becomes sold.
-//
-// Race: the hold may have expired just before the payment succeeded. Then we
-// try to take the stock again from `available`. If that is impossible we
-// publish StockCommitFailed and the order saga refunds the customer.
+// Commit turns held stock into sold; if the hold expired it retakes stock or emits StockCommitFailed.
 func (s *Service) Commit(ctx context.Context, orderID string, items []Item) error {
 	for _, g := range shard.Group(s.router, items, skuOf) {
 		err := s.tx(ctx, s.shards[g.Shard], func(tx pgx.Tx) error {
@@ -339,17 +309,15 @@ func (s *Service) Commit(ctx context.Context, orderID string, items []Item) erro
 	return nil
 }
 
-// ------------------------------------------------------------------ expirer
-
 const fenceResource = "reservation-expirer"
 
-// ExpireOnce releases holds whose TTL is over, on every shard. It is run only
-// by the elected leader, and every write carries the leader's fencing token.
+// Run only by the elected leader; every write carries its fencing token.
 func (s *Service) ExpireOnce(ctx context.Context, token int64) (int, error) {
 	total := 0
 	for _, sh := range s.shards {
 		n := 0
 		err := s.tx(ctx, sh, func(tx pgx.Tx) error {
+			// The fence check fails this transaction if a newer leader has written.
 			if err := store.CheckFence(ctx, tx, fenceResource, token, s.instance); err != nil {
 				return err
 			}
@@ -387,7 +355,6 @@ func (s *Service) ExpireOnce(ctx context.Context, token int64) (int, error) {
 	return total, nil
 }
 
-// FenceStatus returns the stored fencing token per shard.
 func (s *Service) FenceStatus(ctx context.Context) []map[string]any {
 	var out []map[string]any
 	for _, sh := range s.shards {

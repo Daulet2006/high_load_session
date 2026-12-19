@@ -1,6 +1,8 @@
 // Package api exposes inventory-service over HTTP (JSON) and gRPC (protobuf).
 package api
 
+// DB: some read-only queries run right here
+
 import (
 	"errors"
 	"fmt"
@@ -11,21 +13,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"omnistock/pkg/election"
-	"omnistock/pkg/httpx"
-	"omnistock/services/inventory-service/internal/service"
-	"omnistock/services/inventory-service/internal/shard"
-	"omnistock/services/inventory-service/internal/store"
+	"omnistock/inventory-service/internal/election"
+	"omnistock/inventory-service/internal/httpx"
+	"omnistock/inventory-service/internal/service"
+	"omnistock/inventory-service/internal/shard"
+	"omnistock/inventory-service/internal/store"
 )
 
-// HTTP holds the handlers.
 type HTTP struct {
 	svc     *service.Service
 	elector *election.Elector
 	stall   *atomic.Int64 // seconds of simulated pause requested for the expirer
 }
 
-// NewHTTP builds the router.
 func NewHTTP(svc *service.Service, el *election.Elector, stall *atomic.Int64) http.Handler {
 	h := &HTTP{svc: svc, elector: el, stall: stall}
 	mux := http.NewServeMux()
@@ -97,7 +97,6 @@ func (h *HTTP) getProduct(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, ps[0])
 }
 
-// searchProducts: GET /products?category=phones&attr=color:black,memory:256GB
 func (h *HTTP) searchProducts(w http.ResponseWriter, r *http.Request) {
 	attrs := map[string]string{}
 	for _, kv := range strings.Split(r.URL.Query().Get("attr"), ",") {
@@ -220,8 +219,7 @@ func (h *HTTP) leader(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// stallExpirer simulates a stop-the-world pause (long GC, VM freeze) of the
-// leader: it stops renewing its etcd lease and sleeps, then tries to write.
+// Simulates a frozen leader (GC pause): it stops renewing its lease, then writes.
 func (h *HTTP) stallExpirer(w http.ResponseWriter, r *http.Request) {
 	sec := atoi(r.URL.Query().Get("seconds"), 15)
 	h.stall.Store(int64(sec))
@@ -229,7 +227,7 @@ func (h *HTTP) stallExpirer(w http.ResponseWriter, r *http.Request) {
 		"note": "if this instance is the leader, it will freeze, lose its lease, then be fenced"})
 }
 
-// explain runs EXPLAIN ANALYZE for the main queries, to show index usage.
+// EXPLAIN ANALYZE of the main queries shows index usage.
 var explainQueries = map[string]string{
 	"expiry":     `SELECT order_id, sku FROM reservations WHERE status = 'ACTIVE' AND expires_at < now() ORDER BY expires_at LIMIT 200`,
 	"attributes": `SELECT sku FROM products WHERE attributes @> '{"color":"black"}'`,
@@ -252,8 +250,7 @@ func (h *HTTP) explain(w http.ResponseWriter, r *http.Request) {
 	var plan []string
 	err := pgx.BeginFunc(r.Context(), sh.Pool, func(tx pgx.Tx) error {
 		if r.URL.Query().Get("noseqscan") == "1" {
-			// tiny demo tables fit in one page, so the planner rightly prefers a seq scan;
-			// this shows which index it WOULD use at scale
+			// Tiny tables prefer a seq scan; this shows the index used at scale.
 			if _, err := tx.Exec(r.Context(), `SET LOCAL enable_seqscan = off`); err != nil {
 				return err
 			}

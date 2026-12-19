@@ -1,34 +1,29 @@
 package service
 
+// DB: picks primary or replica for reads
+
 import (
 	"context"
 	"errors"
 	"time"
 
-	"omnistock/services/order-service/internal/store"
+	"omnistock/order-service/internal/store"
 )
 
-// Consistency levels for reads.
 const (
-	// Eventual: read the replica. Cheap and scales, but may miss a write
-	// that the replica has not replayed yet (replication lag).
+	// Eventual: replica read; may miss a write the replica has not replayed.
 	Eventual = "eventual"
-	// ReadYourWrites: the client sends the WAL position (LSN) it got from its
-	// own write. If the replica has replayed that far, read the replica;
-	// otherwise read the primary. Without an LSN, a miss on the replica falls
-	// back to the primary.
+	// ReadYourWrites: replica if it replayed minLSN, else primary.
 	ReadYourWrites = "ryw"
-	// Strong: always read the primary (linearizable for a single row).
+	// Strong: always the primary.
 	Strong = "strong"
 )
 
-// ReadResult says which node served the read.
 type ReadResult struct {
 	Order    *store.Order
 	ServedBy string
 }
 
-// GetOrder reads an order with the requested consistency.
 func (s *Service) GetOrder(ctx context.Context, id, consistency, minLSN string) (*ReadResult, error) {
 	switch consistency {
 	case Strong:
@@ -38,7 +33,6 @@ func (s *Service) GetOrder(ctx context.Context, id, consistency, minLSN string) 
 		o, err := store.GetOrder(ctx, s.st.Replica, id, false)
 		return &ReadResult{o, "replica"}, err
 	}
-	// read-your-writes
 	if minLSN != "" {
 		var caughtUp bool
 		err := s.st.Replica.QueryRow(ctx,
@@ -58,24 +52,20 @@ func (s *Service) GetOrder(ctx context.Context, id, consistency, minLSN string) 
 	return &ReadResult{o, "replica"}, err
 }
 
-// ListOrders reads a page from the replica.
 func (s *Service) ListOrders(ctx context.Context, f store.ListFilter) ([]*store.Order, error) {
 	return store.ListOrders(ctx, s.st.Replica, f)
 }
 
-// History reads the timeline from the primary (it is small and should be fresh).
+// Primary read, so the timeline is fresh.
 func (s *Service) History(ctx context.Context, id string) ([]map[string]any, error) {
 	return store.History(ctx, s.st.Primary, id)
 }
 
-// Stats is an analytical query: it runs on the replica so it never slows
-// down order placement on the primary.
+// Runs on the replica so it never slows order placement.
 func (s *Service) Stats(ctx context.Context) ([]map[string]any, error) {
 	return store.Stats(ctx, s.st.Replica)
 }
 
-// Replication reports the state of streaming replication as seen by the
-// primary (pg_stat_replication) and by the replica.
 func (s *Service) Replication(ctx context.Context) map[string]any {
 	out := map[string]any{}
 	rows, err := s.st.Primary.Query(ctx, `

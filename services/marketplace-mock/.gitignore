@@ -1,0 +1,6 @@
+/marketplace-mock
+*.exe
+*.test
+.env
+.idea/
+.vscode/

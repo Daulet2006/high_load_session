@@ -1,14 +1,7 @@
-// Package sync pushes stock levels to external sales channels (Kaspi, the
-// web shop...) and ingests orders from them.
-//
-// External systems fail in every possible way: slow answers, 5xx, outages.
-// The pipeline per channel is:
-//
-//	timeout (2s) -> retry with backoff+jitter (3 attempts) -> circuit breaker
-//	-> on final failure: dead-letter queue (stock.sync.dlq), replayable later
-//
-// The partition is never blocked by one bad channel, and nothing is lost.
+// Package sync pushes stock to sales channels: timeout, retry, breaker, then DLQ (stock.sync.dlq).
 package sync
+
+// KAFKA: handles stock.changes; sends and reads stock.sync.dlq
 
 import (
 	"bytes"
@@ -24,16 +17,15 @@ import (
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
-	eventsv1 "omnistock/gen/omnistock/events/v1"
-	"omnistock/pkg/breaker"
-	"omnistock/pkg/events"
-	"omnistock/pkg/kafkax"
-	"omnistock/pkg/retry"
+	"omnistock/channel-sync-service/internal/breaker"
+	"omnistock/channel-sync-service/internal/events"
+	eventsv1 "omnistock/channel-sync-service/internal/gen/omnistock/events/v1"
+	"omnistock/channel-sync-service/internal/kafkax"
+	"omnistock/channel-sync-service/internal/retry"
 )
 
 const producer = "channel-sync-service"
 
-// Syncer owns one breaker per channel.
 type Syncer struct {
 	marketplace string
 	channels    []string
@@ -44,7 +36,6 @@ type Syncer struct {
 	policy      retry.Policy
 }
 
-// New creates the syncer.
 func New(marketplaceURL string, channels []string, writer *kafka.Writer, brokers []string) *Syncer {
 	s := &Syncer{marketplace: marketplaceURL, channels: channels, breakers: map[string]*breaker.Breaker{},
 		http: &http.Client{Timeout: 2 * time.Second}, writer: writer, brokers: brokers,
@@ -57,7 +48,6 @@ func New(marketplaceURL string, channels []string, writer *kafka.Writer, brokers
 	return s
 }
 
-// Breakers reports the state of every breaker.
 func (s *Syncer) Breakers() map[string]breaker.State {
 	out := map[string]breaker.State{}
 	for ch, b := range s.breakers {
@@ -66,7 +56,7 @@ func (s *Syncer) Breakers() map[string]breaker.State {
 	return out
 }
 
-// HandleStockChanged is the Kafka handler for stock.changes.
+// HandleStockChanged consumes stock.changes; failed pushes go to the DLQ so the partition never blocks.
 func (s *Syncer) HandleStockChanged(ctx context.Context, m kafka.Message) error {
 	var ev eventsv1.StockChanged
 	if err := proto.Unmarshal(m.Value, &ev); err != nil {
@@ -95,8 +85,7 @@ func (s *Syncer) pushWithProtection(ctx context.Context, channel string, ev *eve
 	})
 }
 
-// push sends the new stock level. The marketplace keeps the highest version,
-// so re-sending (retry, DLQ replay, duplicate event) is harmless: idempotent.
+// push is idempotent: the marketplace keeps the highest version, so re-sends are harmless.
 func (s *Syncer) push(ctx context.Context, channel string, ev *eventsv1.StockChanged) error {
 	body, _ := json.Marshal(map[string]any{"available": ev.Available, "version": ev.Version})
 	url := fmt.Sprintf("%s/channels/%s/offers/%s", s.marketplace, channel, ev.Sku)
@@ -121,6 +110,7 @@ func (s *Syncer) push(ctx context.Context, channel string, ev *eventsv1.StockCha
 	}
 }
 
+// deadLetter wraps the failed event as a DeadLetter on stock.sync.dlq.
 func (s *Syncer) deadLetter(ctx context.Context, m kafka.Message, channel string, cause error, attempts int) error {
 	dl := &eventsv1.DeadLetter{Meta: events.NewMeta(producer), OriginalTopic: m.Topic,
 		OriginalKey: string(m.Key), OriginalValue: m.Value, Channel: channel, Error: cause.Error(), Attempts: int32(attempts)}
@@ -132,7 +122,6 @@ func (s *Syncer) deadLetter(ctx context.Context, m kafka.Message, channel string
 		Headers: []kafka.Header{{Key: kafkax.HeaderEventType, Value: []byte("DeadLetter")}}})
 }
 
-// ReplayResult summarises a DLQ replay.
 type ReplayResult struct {
 	Read       int `json:"read"`
 	Delivered  int `json:"delivered"`
@@ -140,8 +129,7 @@ type ReplayResult struct {
 	Unreadable int `json:"unreadable"`
 }
 
-// ReplayDLQ reads the dead-letter topic with its own consumer group until it
-// is drained (no message for 3s) and tries every update again.
+// ReplayDLQ drains the dead-letter topic (own group, stops after 3s idle) and pushes again.
 func (s *Syncer) ReplayDLQ(ctx context.Context) (ReplayResult, error) {
 	var res ReplayResult
 	r := kafka.NewReader(kafka.ReaderConfig{Brokers: s.brokers, GroupID: "channel-sync-dlq-replayer",

@@ -1,8 +1,6 @@
 #Requires -Version 5.1
-# Kafka replication: RF=3, min.insync.replicas=2, producer acks=all.
-#   1 broker down  -> partitions elect new leaders from the ISR, the system keeps working
-#   2 brokers down -> writes refused (NOT_ENOUGH_REPLICAS): Kafka chooses consistency over
-#                     availability. Orders are still accepted: their events wait in the outbox.
+# Kafka brokers down: 1 keeps writes working, 2 refuses them.
+# Run: scripts\run.cmd chaos\kafka-broker-down
 param([switch]$NoPause)
 $Global:NoPause = $NoPause
 . "$PSScriptRoot/../lib.ps1"

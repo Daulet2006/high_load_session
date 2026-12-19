@@ -1,7 +1,12 @@
 # OmniStock developer commands (GNU make). Windows: winget install ezwinports.make
-K6 = docker run --rm -i --network omnistock_default -v "$(CURDIR)/loadtest:/scripts" grafana/k6 run -q
+K6 = docker run --rm -i --network omnistock_default -v "$(CURDIR)/scripts/loadtest:/scripts" grafana/k6 run -q
 
-.PHONY: up down ps logs proto proto-lint proto-breaking proto-baseline test vet encbench seed demo race flash
+# Every service and contracts/ is its own Go module.
+WITH_EVENTS = catalog-service channel-sync-service console inventory-service order-service payment-service
+WITH_GRPC   = inventory-service order-service
+MODULES     = contracts services/marketplace-mock $(WITH_EVENTS:%=services/%)
+
+.PHONY: up down ps logs proto proto-lint proto-breaking proto-baseline test vet encbench seed demo race flash $(WITH_EVENTS:%=proto-%) $(MODULES:%=test-%) $(MODULES:%=vet-%)
 
 up:            ## build and start everything
 	docker compose up -d --build
@@ -12,21 +17,25 @@ ps:
 logs:          ## follow the event flow
 	docker compose logs -f order-service inventory-1 inventory-2 payment-service catalog-service channel-sync-service
 
-proto:         ## regenerate Go code from .proto
-	buf lint && buf generate
+proto: proto-lint $(WITH_EVENTS:%=proto-%) ## regenerate Go code from .proto into every service
+	cd contracts && buf generate --path proto/omnistock/events
+$(WITH_EVENTS:%=proto-%): proto-%:
+	cd contracts && buf generate --path proto/omnistock/events $(if $(filter $*,$(WITH_GRPC)),--path proto/omnistock/inventory) -o ../services/$*/internal
 proto-lint:
-	buf lint
+	cd contracts && buf lint
 proto-breaking: ## fail if the schema change is not backward/forward compatible
-	buf breaking --against proto/baseline.binpb
+	cd contracts && buf breaking --against proto/baseline.binpb
 proto-baseline: ## accept the current schema as the new compatibility baseline
-	buf build -o proto/baseline.binpb
+	cd contracts && buf build -o proto/baseline.binpb
 
-vet:
-	go vet ./...
-test:
-	go test ./...
+vet: $(MODULES:%=vet-%)
+$(MODULES:%=vet-%): vet-%:
+	go -C $* vet ./...
+test: $(MODULES:%=test-%)
+$(MODULES:%=test-%): test-%:
+	go -C $* test ./...
 encbench:      ## JSON vs Protobuf size/speed + schema evolution demo
-	go run ./tools/encbench
+	go -C contracts run ./encbench
 
 seed:
 	pwsh ./scripts/seed.ps1
